@@ -43,10 +43,10 @@ function buildId() {
 }
 
 // ---------- 配置 ----------
-const CONFIG_KEYS = ['baseUrl', 'model', 'reasoningEffort', 'judgePrompt', 'singlePrompt', 'summaryPrompt', 'cacheControl', 'captureConcurrency', 'captureRetries', 'evalConcurrency', 'evalRetries',
+const CONFIG_KEYS = ['baseUrl', 'model', 'reasoningEffort', 'judgePrompt', 'singlePrompt', 'summaryPrompt', 'cacheControl', 'captureConcurrency', 'captureRetries', 'evalConcurrency', 'evalRetries', 'autoRetryMinutes',
   'field_gsb', 'field_preference', 'field_summary', 'field_dimensions', 'fieldLabels'];
 const FIELD_KEYS = CONFIG_KEYS.filter((k) => k.startsWith('field'));
-const DEFAULTS = { captureConcurrency: 3, captureRetries: 2, evalConcurrency: 3, evalRetries: 2, reasoningEffort: 'auto' };
+const DEFAULTS = { captureConcurrency: 3, captureRetries: 2, evalConcurrency: 3, evalRetries: 2, reasoningEffort: 'auto', autoRetryMinutes: 10 };
 
 function loadConfig() {
   try {
@@ -374,6 +374,7 @@ const routes = [
     cfg.captureRetries = num(cfg.captureRetries, 0, 5, DEFAULTS.captureRetries);
     cfg.evalConcurrency = num(cfg.evalConcurrency, 1, 8, DEFAULTS.evalConcurrency);
     cfg.evalRetries = num(cfg.evalRetries, 0, 5, DEFAULTS.evalRetries);
+    cfg.autoRetryMinutes = num(cfg.autoRetryMinutes, 0, 120, DEFAULTS.autoRetryMinutes);
     cfg.reasoningEffort = EFFORTS.includes(cfg.reasoningEffort) ? cfg.reasoningEffort : 'auto';
     cfg.cacheControl = !!cfg.cacheControl;
     if (body.apiKey) cfg.apiKey = body.apiKey.trim(); // 留空表示保留原 Key

@@ -261,6 +261,7 @@ async function openSettings() {
   $('sCRetry').value = c.captureRetries;
   $('sConc').value = c.evalConcurrency;
   $('sEvalRetry').value = c.evalRetries;
+  $('sAutoRetry').value = c.autoRetryMinutes ?? 10;
   $('fGsb').value = c.field_gsb;
   $('fPref').value = c.field_preference;
   $('fSum').value = c.field_summary;
@@ -276,7 +277,7 @@ async function saveSettings() {
     baseUrl: $('sBase').value, apiKey: $('sKey').value, model: $('sModel').value, reasoningEffort: $('sEffort').value,
     judgePrompt: $('sEval').value, singlePrompt: $('sSingle').value, summaryPrompt: $('sSum').value, cacheControl: $('sCache').checked,
     captureConcurrency: Number($('sCConc').value), captureRetries: Number($('sCRetry').value),
-    evalConcurrency: Number($('sConc').value), evalRetries: Number($('sEvalRetry').value),
+    evalConcurrency: Number($('sConc').value), evalRetries: Number($('sEvalRetry').value), autoRetryMinutes: Number($('sAutoRetry').value),
     field_gsb: $('fGsb').value, field_preference: $('fPref').value, field_summary: $('fSum').value, field_dimensions: $('fDims').value,
     fieldLabels: $('fLabels').value,
   });
