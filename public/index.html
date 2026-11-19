@@ -244,13 +244,10 @@
     <button id="cAdd" type="button">添加并生成链接</button>
   </div>
   <div id="cMsg" class="hint" role="status" style="min-height:18px;margin-top:4px"></div>
-  <div id="allowBox">
-    <label class="f" for="sAllow">可标注名单（只在 Mac 本机模式下生效；服务器模式用上面的链接控制）</label>
-    <textarea id="sAllow" rows="2" placeholder="每行一个名字，也可以逗号分隔"></textarea>
-  </div>
   <p class="hint" style="margin:4px 0 0">协作者只能查看、人工标注和导出；截图、模型评估、设置只有发起人能操作（用的是你的 Cookie 和模型额度）。同一条多人标注各存各的，汇总取平均。</p>
-  <h3 style="font-size:14px;margin:16px 0 0">发起人密码</h3>
-  <p class="hint" style="margin:4px 0 0">远程打开首页要输入它才能拿到管理员权限（也可以继续用带口令的链接）。改了立即生效，已登录的浏览器不受影响。</p>
+  <details id="pwBox" style="margin-top:16px">
+  <summary style="font-size:14px;font-weight:600;cursor:pointer">发起人密码（从别的设备当管理员时用）</summary>
+  <p class="hint" style="margin:4px 0 0">远程打开首页要输入它才能拿到管理员权限（也可以继续用带口令的链接）。你只在这台 Mac 上用的话不用设置。改了立即生效，已登录的浏览器不受影响。</p>
   <div class="row" style="margin-top:6px">
     <input id="pwNew" type="password" placeholder="新密码（至少 6 位）" style="flex:1" autocomplete="new-password" />
     <button id="pwSet" type="button">修改密码</button>
@@ -260,6 +257,7 @@
     <span class="hint">谁之前用 ?owner= 链接进过、浏览器里还留着管理员 Cookie，点这个让他失效（你自己不会被踢）。</span>
   </div>
   <div id="pwMsg" class="hint" role="status" style="min-height:18px;margin-top:4px"></div>
+  </details>
   <h3 style="font-size:14px;margin:16px 0 0">并发与重试</h3>
   <div class="row" style="margin-top:8px">
     <label for="sCConc" class="hint">截图并发</label><input id="sCConc" type="number" min="1" max="6" style="width:64px" />

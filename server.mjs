@@ -43,7 +43,7 @@ function buildId() {
 }
 
 // ---------- 配置 ----------
-const CONFIG_KEYS = ['baseUrl', 'model', 'reasoningEffort', 'allowNames', 'judgePrompt', 'singlePrompt', 'summaryPrompt', 'cacheControl', 'captureConcurrency', 'captureRetries', 'evalConcurrency', 'evalRetries',
+const CONFIG_KEYS = ['baseUrl', 'model', 'reasoningEffort', 'judgePrompt', 'singlePrompt', 'summaryPrompt', 'cacheControl', 'captureConcurrency', 'captureRetries', 'evalConcurrency', 'evalRetries',
   'field_gsb', 'field_preference', 'field_summary', 'field_dimensions', 'fieldLabels'];
 const FIELD_KEYS = CONFIG_KEYS.filter((k) => k.startsWith('field'));
 const DEFAULTS = { captureConcurrency: 3, captureRetries: 2, evalConcurrency: 3, evalRetries: 2, reasoningEffort: 'auto' };
@@ -166,21 +166,17 @@ async function refreshCookie() {
 capture.init(loadConfig, { refresh: refreshCookie });
 
 // 可标注名单：留空=所有拿到分享链接的人都能标；填了名字就只允许这些人标，其余只能看
-function allowList() {
-  return String(loadConfig().allowNames || '').split(/[\n,，]/).map((x) => x.trim()).filter(Boolean);
-}
 // 能不能写标注：
 //   owner 全权；
 //   口令绑定的协作者看它自己的 canEdit；
 //   只读链接（viewer）在服务器模式下永远不能写；
 //   本机模式保留原来的「可标注名单」逻辑（名字由页面自报）
-function canWrite(ident, fallbackName) {
+// 权限只看链接：发起人全权限；只读链接永远不能标；协作者按链接里的 canEdit。
+// 没有身份（没带任何口令）一律只读 —— 名单那套已废弃，避免和链接权限打架。
+function canWrite(ident) {
   if (ident?.role === 'owner') return true;
-  if (ident?.kind === 'viewer') return false; // 只读链接：永远不能标
-  if (ident?.name) return !!ident.canEdit;
-  if (SERVER_MODE) return false;
-  const list = allowList();
-  return list.length ? list.includes(fallbackName || '') : true;
+  if (!ident || ident.kind === 'viewer') return false;
+  return !!ident.canEdit;
 }
 
 // 拼对外链接用的基地址：发起人如果是从 127.0.0.1（IDE 端口转发）打开的，
@@ -426,7 +422,6 @@ const routes = [
     canWrite: canEdit,
     identity: ident?.kind || (role === 'owner' ? 'owner' : 'viewer'), // owner / collaborator / viewer
     me: ident?.name || '', // 只有协作者有绑定名字；发起人为空，前端用他自己设的名字
-    allowNames: allowList(),
     build: buildId(),
     serverMode: SERVER_MODE, // 服务器模式：前端据此隐藏「弹窗登录」这类只在本机有意义的入口
     chrome: !!CHROME_PATH || fs.existsSync(CHROME),
@@ -876,7 +871,7 @@ const handler = (forcedRole) => async (req, res) => {
     } catch {}
     // 口令绑定的名字优先：改页面上的 X-Labeler 冒充不了别人
     const user = ident?.name || headerName || (role === 'owner' ? '发起人' : '协作者');
-    const canEdit = canWrite(ident, headerName);
+    const canEdit = canWrite(ident);
     // 只把「页面发的心跳」当作在线：/api/status + 带 X-Labeler 头（页面的 api() 总会带，curl 不会）。
     // 否则 curl、图片、导出这些请求都会把人算成在线，看起来像有好几个发起人
     if (pathname === '/api/status' && ('x-labeler' in req.headers || ident?.name)) {

@@ -158,6 +158,7 @@ async function refreshStatus() {
   S.role = s.role || 'owner';
   S.canWrite = s.canWrite !== false;
   S.serverMode = !!s.serverMode; // 服务器部署：没有显示器，弹窗登录用不了
+  if ($('pwBox')) $('pwBox').open = S.serverMode; // 只有服务器模式默认展开管理员密码
   S.identity = s.identity || (S.role === 'owner' ? 'owner' : 'guest');
   if (s.me) S.me = s.me; // 口令绑定的名字，不允许改
   S.share = s.share || { enabled: false, online: [] };
@@ -246,7 +247,6 @@ async function openSettings() {
   const c = (S.cfg = await api('GET', '/api/config'));
   $('sBase').value = c.baseUrl;
   $('sModel').value = c.model;
-  $('sAllow').value = c.allowNames || '';
   $('sEffort').value = c.reasoningEffort || 'auto';
   $('sKey').value = '';
   $('sKey').placeholder = c.hasKey ? `已保存 ${c.keyMask}（留空则不修改）` : '未设置';
@@ -269,7 +269,6 @@ async function openSettings() {
   $('fLabelsDefault').textContent = `内置显示名：${c.defaultLabels.split('\n').join('，')}（在上面写同名字段可覆盖）`;
   $('sMsg').textContent = '';
   loadCollab();
-  $('allowBox').hidden = S.serverMode; // 服务器模式用链接控制权限，名单只在 Mac 本机有用
   $('dlgSettings').showModal();
 }
 async function saveSettings() {
@@ -279,7 +278,7 @@ async function saveSettings() {
     captureConcurrency: Number($('sCConc').value), captureRetries: Number($('sCRetry').value),
     evalConcurrency: Number($('sConc').value), evalRetries: Number($('sEvalRetry').value),
     field_gsb: $('fGsb').value, field_preference: $('fPref').value, field_summary: $('fSum').value, field_dimensions: $('fDims').value,
-    fieldLabels: $('fLabels').value, allowNames: $('sAllow').value,
+    fieldLabels: $('fLabels').value,
   });
 }
 $('btnSettings').onclick = openSettings;
