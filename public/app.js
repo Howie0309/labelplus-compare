@@ -618,7 +618,8 @@ async function loop() {
     s?.capture.running || s?.login?.status === 'waiting' ||
     (b && (b.enum.status === 'running' || b.counts.queued || b.evalPending || b.summary?.status === 'running' ||
       b.items.some((i) => [i.eval, ...Object.values(i.envEvals || {})].some((e) => ['running', 'queued'].includes(e?.status)))));
-  if (busy) await refresh().catch(() => {});
+  // 空闲时也照样刷新（增量接口只有几百字节）：任务刚好跑完时，旧逻辑会漏掉最后一次状态更新
+  await refresh().catch(() => {});
   setTimeout(loop, busy ? 2000 : 8000);
 }
 
