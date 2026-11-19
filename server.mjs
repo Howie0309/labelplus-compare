@@ -2,6 +2,7 @@
 // 启动：npm start，然后浏览器打开 http://127.0.0.1:3230
 import fs from 'node:fs';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as lp from './lib/labelplus.mjs';
@@ -12,14 +13,23 @@ import { GSB, gsbPref } from './lib/store.mjs';
 import * as capture from './lib/capture.mjs';
 import * as evaluate from './lib/evaluate.mjs';
 import { exportBatch, exportJsonl } from './lib/excel.mjs';
+import { CHROME_PATH } from './lib/chrome.mjs';
+import sharp from 'sharp';
 import { DEFAULT_COMPARE_PROMPT, DEFAULT_SINGLE_PROMPT, DEFAULT_SUMMARY_PROMPT, DEFAULT_FIELDS, DEFAULT_LABELS, EFFORTS, chat, fieldsOf, normalizeEval } from './lib/vlm.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3230);
-const HOST = '127.0.0.1'; // 只监听本机：服务无鉴权，且配置里有 API Key 和 Cookie
+// 默认只监听本机：服务无鉴权，配置里还有 API Key 和 Cookie。部署到开发机/服务器时用 HOST=0.0.0.0
+const HOST = process.env.HOST || '127.0.0.1';
+// 服务器模式：监听的不是回环地址，说明是给同事一起用的。此时
+//   1) 不再在每个局域网 IP 上额外监听（0.0.0.0 已全覆盖，重复绑定会抢端口）
+//   2) 远程访问默认是协作者，只有带了 owner 口令才算发起人
+//   3) 没有显示器，弹窗登录不可用
+const SERVER_MODE = !['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const CONFIG_FILE = process.env.LABELPLUS_CONFIG || path.join(ROOT, 'config.json');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
 const CHROME = '/Applications/Google Chrome.app';
+const OWNER_COOKIE = 'lp_owner'; // 发起人口令登录后写的 Cookie
 // 前端版本号：public 下文件的修改时间 + 大小。每次请求现算，文件一改，所有已打开的页面（含协作的同事）就会自动刷新
 function buildId() {
   try {
@@ -47,6 +57,46 @@ function loadConfig() {
 }
 const writeConfig = (cfg) => fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
 const mask = (k) => (k ? `${k.slice(0, 4)}****${k.slice(-4)}` : '');
+
+// 发起人口令：存在 config.json 的 ownerToken 里（不在 CONFIG_KEYS 里，页面读不到也改不了）。
+// 没有就随机生成一次，写盘时保持 600 权限
+// guestToken 是「只读链接」的口令；协作者的管理见 /api/collaborators
+function ensureOwnerToken() {
+  const cfg = loadConfig();
+  const next = { ...cfg };
+  let changed = false;
+  if (!cfg.ownerToken) {
+    next.ownerToken = crypto.randomBytes(12).toString('base64url');
+    changed = true;
+    console.log(`[owner] 已生成发起人口令：${next.ownerToken}`);
+    console.log(`[owner] 以发起人身份进入：http://<本机地址>:${PORT}/?owner=${next.ownerToken}`);
+  }
+  if (!cfg.guestToken) {
+    next.guestToken = crypto.randomBytes(12).toString('base64url');
+    changed = true;
+    console.log(`[guest] 已生成只读链接口令：${next.guestToken}`);
+    console.log(`[guest] 只能看和导出的链接：http://<本机地址>:${PORT}/?s=${next.guestToken}`);
+  }
+  // 发起人密码：只存哈希，明文只在生成时打印这一次
+  // salt 和 hash 必须成对，缺一个都重新生成（曾经出现过两次启动交错、只写入一半的情况）
+  if (!cfg.ownerPasswordHash || !cfg.ownerPasswordSalt) {
+    const pw = crypto.randomBytes(9).toString('base64url'); // 12 位，够随机也够好抄
+    const salt = crypto.randomBytes(16).toString('hex');
+    next.ownerPasswordSalt = salt;
+    next.ownerPasswordHash = hashPassword(pw, salt);
+    changed = true;
+    console.log(`[owner] 已生成发起人密码：${pw}`);
+    console.log('[owner] 打开站点首页输入它即可获得管理员权限；忘了就 node reset-password.mjs');
+  }
+  if (changed) writeConfig(next);
+  return next;
+}
+
+// 远程请求带了正确的 owner Cookie 才算发起人
+const ownerCookieOk = (req) => {
+  const m = String(req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${OWNER_COOKIE}=([^;]+)`));
+  return share.sameToken(m ? decodeURIComponent(m[1]) : '', loadConfig().ownerToken || '');
+};
 
 function publicConfig(cfg) {
   return {
@@ -91,6 +141,8 @@ function rerenderEvals() {
 }
 rerenderEvals();
 evaluate.init(loadConfig);
+// 口令/密码在监听成功后再生成（见下面 listen 回调）：
+// 如果端口被占导致启动失败，不该把 config.json 里的凭据换掉
 
 // ---------- Cookie：手动粘贴，或用专用 Chrome 登录后自动读取 / 过期自动续期 ----------
 const saveCookie = (cookie) => writeConfig({ ...loadConfig(), cookie, cookieSavedAt: new Date().toISOString() });
@@ -117,20 +169,122 @@ capture.init(loadConfig, { refresh: refreshCookie });
 function allowList() {
   return String(loadConfig().allowNames || '').split(/[\n,，]/).map((x) => x.trim()).filter(Boolean);
 }
-function canWrite(role, req) {
-  if (role === 'owner') return true;
+// 能不能写标注：
+//   owner 全权；
+//   口令绑定的协作者看它自己的 canEdit；
+//   只读链接（viewer）在服务器模式下永远不能写；
+//   本机模式保留原来的「可标注名单」逻辑（名字由页面自报）
+function canWrite(ident, fallbackName) {
+  if (ident?.role === 'owner') return true;
+  if (ident?.kind === 'viewer') return false; // 只读链接：永远不能标
+  if (ident?.name) return !!ident.canEdit;
+  if (SERVER_MODE) return false;
   const list = allowList();
-  if (!list.length) return true;
-  let name = '';
-  try {
-    name = decodeURIComponent(req.headers['x-labeler'] || '').trim();
-  } catch {}
-  return list.includes(name);
+  return list.length ? list.includes(fallbackName || '') : true;
 }
 
-function shareView() {
-  const s = loadConfig().share || {};
-  return { enabled: !!s.enabled, urls: s.enabled && s.token ? share.urls(PORT, s.token) : [], online: share.online() };
+// 拼对外链接用的基地址：发起人如果是从 127.0.0.1（IDE 端口转发）打开的，
+// 直接用 req.headers.host 会把 127.0.0.1 发给同事，那个地址他们打不开
+const PUBLIC_BASE = (process.env.LABELPLUS_PUBLIC_BASE || '').replace(/\/+$/, '');
+function publicBase(req) {
+  if (PUBLIC_BASE) return PUBLIC_BASE;
+  const host = String(req.headers.host || '');
+  if (!/^(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(host)) return `http://${host}`;
+  const ip = share.lanAddresses()[0];
+  return ip ? `http://${ip}:${PORT}` : `http://${host}`;
+}
+
+// 发起人密码：只存 scrypt 哈希（config.json 600）。首次启动随机生成并打印一次；
+// 忘了就 `node reset-password.mjs` 重设。输入正确后发 owner Cookie，效果等同 ?owner= 链接
+const PASSWORD_HASH_KEY = 'ownerPasswordHash';
+const PASSWORD_SALT_KEY = 'ownerPasswordSalt';
+
+function hashPassword(pw, salt) {
+  return crypto.scryptSync(String(pw), salt, 32).toString('hex');
+}
+function setOwnerPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const cfg = loadConfig();
+  writeConfig({ ...cfg, [PASSWORD_SALT_KEY]: salt, [PASSWORD_HASH_KEY]: hashPassword(pw, salt) });
+}
+function checkOwnerPassword(pw) {
+  const cfg = loadConfig();
+  if (!cfg[PASSWORD_HASH_KEY] || !cfg[PASSWORD_SALT_KEY]) return false;
+  const got = Buffer.from(hashPassword(pw, cfg[PASSWORD_SALT_KEY]), 'hex');
+  const want = Buffer.from(cfg[PASSWORD_HASH_KEY], 'hex');
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+// 密码猜错次数限制：同一 IP 连续 5 次错就锁 30 秒，避免被穷举
+const loginFails = new Map(); // ip -> { n, until }
+function loginLocked(ip) {
+  const r = loginFails.get(ip);
+  if (!r) return 0;
+  if (r.until && Date.now() < r.until) return Math.ceil((r.until - Date.now()) / 1000);
+  return 0;
+}
+function noteLoginFail(ip) {
+  const r = loginFails.get(ip) || { n: 0, until: 0 };
+  r.n++;
+  if (r.n >= 5) {
+    r.until = Date.now() + 30000;
+    r.n = 0;
+  }
+  loginFails.set(ip, r);
+}
+
+const LOGIN_PAGE = `<!doctype html><html lang="zh"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>labelplus 对比截图与评估 · 登录</title>
+<style>
+  body{font:15px/1.6 -apple-system,"PingFang SC",sans-serif;background:#f8fafc;color:#1f2937;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:20px;box-sizing:border-box}
+  form{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:28px 26px;width:340px;max-width:100%;box-shadow:0 4px 18px rgba(15,23,42,.06)}
+  h1{font-size:17px;margin:0 0 6px} p{font-size:13px;color:#6b7280;margin:0 0 18px}
+  input{width:100%;box-sizing:border-box;font:inherit;padding:9px 11px;border:1px solid #cbd5e1;border-radius:8px}
+  button{width:100%;margin-top:12px;font:inherit;padding:9px;border:0;border-radius:8px;background:#2b7de9;color:#fff;cursor:pointer}
+  button:disabled{background:#94a3b8;cursor:default}
+  #msg{color:#c00;font-size:13px;min-height:18px;margin-top:10px}
+</style>
+<form id="f">
+  <h1>labelplus 对比截图与评估</h1>
+  <p>输入发起人密码进入。协作者请直接打开收到的专属链接。</p>
+  <input id="pw" type="password" placeholder="密码" autocomplete="current-password" autofocus />
+  <button id="go" type="submit">进入</button>
+  <div id="msg"></div>
+</form>
+<script>
+const f = document.getElementById('f'), pw = document.getElementById('pw'), go = document.getElementById('go'), msg = document.getElementById('msg');
+f.onsubmit = async (e) => {
+  e.preventDefault();
+  go.disabled = true; msg.textContent = '';
+  try {
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw.value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || '登录失败');
+    location.href = '/';
+  } catch (err) {
+    msg.textContent = err.message;
+    go.disabled = false;
+    pw.select();
+  }
+};
+</script></html>`;
+
+// ---------- 身份 ----------
+// 三种身份：owner（发起人）、collaborator（每人一个口令，名字和权限都绑在口令上）、viewer（只读链接）
+// 协作者的名字由口令决定，页面上的 X-Labeler 只在没有绑定时兜底，所以改名字冒充不了别人
+const tokenOf = (url, req) => url.searchParams.get('s') || share.cookieToken(req);
+
+function identify(url, req) {
+  // 发起人的名字不绑定：用他在页面上填的那个（存 localStorage），没填就记「发起人」
+  if (isLocalReq(req) || ownerCookieOk(req)) return { role: 'owner', name: '', canEdit: true, kind: 'owner' };
+  const cfg = loadConfig();
+  const tok = tokenOf(url, req);
+  if (!tok) return null;
+  if (share.sameToken(tok, cfg.guestToken || '')) return { role: 'guest', name: '', canEdit: false, kind: 'viewer' };
+  for (const [t, p] of Object.entries(cfg.collaborators || {})) {
+    if (share.sameToken(tok, t)) return { role: 'guest', name: p.name, canEdit: !!p.canEdit, kind: 'collaborator' };
+  }
+  return null;
 }
 
 // ---------- 视图数据 ----------
@@ -204,6 +358,14 @@ function parseSource(body) {
   if (!link) throw new Error('链接里没找到 /labelplus/task/chat/query/<chat_id>/<evaluation_id>');
   return link;
 }
+
+// 回传的截图是 base64 PNG（可带 data:image/png;base64, 前缀）。校验魔数，避免把非图片写进 batch
+function decodePng(v, what) {
+  const s = String(v || '').replace(/^data:image\/png;base64,/, '');
+  const buf = Buffer.from(s, 'base64');
+  if (buf.length < 8 || buf[0] !== 0x89 || buf.toString('latin1', 1, 4) !== 'PNG') throw new Error(`${what} 不是有效的 PNG`);
+  return buf;
+}
 // ---------- 路由 ----------
 const routes = [
   ['GET', '/api/config', () => publicConfig(loadConfig())],
@@ -240,6 +402,8 @@ const routes = [
   }],
   // 打开专用 Chrome 窗口登录 labelplus，登录成功后自动保存 Cookie 并关闭窗口
   ['POST', '/api/cookie/login', async ({ body }) => {
+    // 服务器上没有显示器，弹不出登录窗口：直接拒绝，让用户走「手动粘贴 Cookie」
+    if (SERVER_MODE) throw new Error('服务器模式不支持弹窗登录，请手动粘贴 Cookie');
     const link = body.link || recentLink();
     return login.openLogin({
       link,
@@ -256,16 +420,19 @@ const routes = [
     capture.resume();
     return { ok: true };
   }],
-  ['GET', '/api/status', ({ role, req }) => ({
+  ['GET', '/api/status', ({ role, req, ident, user, canEdit }) => ({
     labelplus: true,
     role,
-    canWrite: canWrite(role, req),
+    canWrite: canEdit,
+    identity: ident?.kind || (role === 'owner' ? 'owner' : 'viewer'), // owner / collaborator / viewer
+    me: ident?.name || '', // 只有协作者有绑定名字；发起人为空，前端用他自己设的名字
     allowNames: allowList(),
     build: buildId(),
-    chrome: process.platform !== 'darwin' || fs.existsSync(CHROME),
+    serverMode: SERVER_MODE, // 服务器模式：前端据此隐藏「弹窗登录」这类只在本机有意义的入口
+    chrome: !!CHROME_PATH || fs.existsSync(CHROME),
     cookie: !!loadConfig().cookie,
     login: login.state,
-    share: { enabled: !!loadConfig().share?.enabled, online: share.online() },
+    share: { enabled: true, online: share.online() },
     display: fieldsOf(loadConfig()), // 字段映射与显示名，前端据此按字段分块渲染
     capture: { ...capture.state, queue: capture.pending() },
   })],
@@ -296,7 +463,9 @@ const routes = [
     const limit = Math.max(0, Math.round(Number(body.limit) || 0));
     const b = store.create({
       name: String(body.name || '').trim(),
-      source: { link: String(body.link).trim(), evaluationId, startChatId: chatId, limit, envIds: envs.map((e) => e.id), trim: body.trim !== false, device: body.device === 'pc' || body.device === 'mobile' ? body.device : src.device || 'mobile' },
+      // labelplus 只能走 http 访问（https 打不开），链接统一存成 http，
+      // 否则界面上「打开 labelplus」按钮会跳到一个打不开的地址
+      source: { link: String(body.link).trim().replace(/^https:\/\//i, 'http://'), evaluationId, startChatId: chatId, limit, envIds: envs.map((e) => e.id), trim: body.trim !== false, device: body.device === 'pc' || body.device === 'mobile' ? body.device : src.device || 'mobile' },
       envs,
     });
     capture.startEnumerate(b.id);
@@ -332,13 +501,13 @@ const routes = [
     capture.extend(b.id, { chatId, more: Math.max(0, Math.round(Number(body.more) || 0)) });
     return brief(b);
   }],
-  ['PATCH', '/api/batches/:id/items/:itemId', ({ id, itemId, body, user, role, req }) => {
+  ['PATCH', '/api/batches/:id/items/:itemId', ({ id, itemId, body, user, role, canEdit }) => {
     const b = mustBatch(id);
     const it = b.items.find((x) => x.id === Number(itemId));
     if (!it) throw new Error('条目不存在');
     if (body.manual) {
       const m = body.manual;
-      if (!canWrite(role, req)) throw Object.assign(new Error('你不在可标注名单里，只能查看和导出'), { code: 403 });
+      if (!canEdit) throw Object.assign(new Error('你没有标注权限（发起人没给你可编辑的链接），只能查看和导出'), { code: 403 });
       // 多人分别标注：按标注人分开存，分数取平均作为汇总；同一个人多次修改覆盖自己的那份
       const gsbIn = 'gsb' in m;
       const gsb = gsbIn ? (GSB.includes(Number(m.gsb)) && m.gsb !== null && m.gsb !== '' ? Number(m.gsb) : null) : undefined;
@@ -377,15 +546,139 @@ const routes = [
     const since = query.get('since') || '';
     return { now: new Date().toISOString(), items: b.items.filter((i) => i.manual?.at && i.manual.at > since).map((i) => ({ id: i.id, manual: i.manual, manuals: i.manuals || {} })) };
   }],
-  ['GET', '/api/share', () => shareView()],
-  ['POST', '/api/share', async ({ body }) => {
+
+  // ---------- 远程截图工人（Mac 上跑 capture-worker.mjs）用的两个接口 ----------
+  // 待截对话：只有发起人能取。worker 拉这个列表 → 本地用 Chrome 截 → POST 回来
+  ['GET', '/api/batches/:id/pending-chats', ({ id, query, role }) => {
+    mustOwner(role);
+    const b = mustBatch(id);
+    const limit = Math.max(0, Math.round(Number(query.get('limit')) || 0));
+    const chats = b.chats
+      .filter((c) => c.status !== 'done')
+      .slice(0, limit || undefined)
+      .map((c) => {
+        const items = store.chatItems(b, c.chatId);
+        return {
+          chatId: c.chatId,
+          pos: c.pos,
+          status: c.status,
+          tries: c.tries || 0,
+          error: c.error || null,
+          turns: items.length,
+          // 每轮的问题：拼对比图时标题要用到，不然 worker 拼出来的图和服务器截图不一致
+          queries: items.map((it) => it.query),
+          pages: (c.pages || []).map((p) => ({ envId: p.envId, envName: p.envName, pageKey: p.pageKey, state: p.state })),
+        };
+      });
+    return { batchId: b.id, evaluationId: b.source.evaluationId, device: b.source.device || 'mobile', trim: b.source.trim !== false, chats };
+  }],
+  // 回传截图：按现有命名落盘（c<chat>_e<env>_t<turn>.png / c<chat>_t<turn>_cmp.png），
+  // 只改截图相关字段；manual 与 envEvals 一律保留（远程回传不该抹掉别人已经做过的标注和评估）
+  ['POST', '/api/batches/:id/import-shots', ({ id, body, role }) => {
+    mustOwner(role);
+    const b = mustBatch(id);
+    const chat = b.chats.find((c) => c.chatId === Number(body.chatId));
+    if (!chat) throw Object.assign(new Error('这个批次里没有这段对话'), { code: 404 });
+    const envIds = new Set((chat.pages || []).map((p) => p.envId));
+    const dir = store.batchDir(b.id);
+    fs.mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    const items = store.chatItems(b, chat.chatId);
+    const shots = body.shots || {};
+    // compare 支持两种写法：字符串（只截了一轮时用）/ { [turn]: base64 }
+    const cmpOf = (turn) => (typeof body.compare === 'string' ? body.compare : body.compare?.[turn] || body.compare?.[String(turn)]);
+    let turns = 0;
+    let files = 0;
+    for (const it of items) {
+      const perEnv = shots[it.turn] || shots[String(it.turn)];
+      const cmpRaw = cmpOf(it.turn);
+      if (!perEnv && !cmpRaw) continue;
+      const written = { ...(it.shots || {}) };
+      for (const [envId, b64] of Object.entries(perEnv || {})) {
+        const eid = Number(envId);
+        if (!envIds.has(eid)) throw new Error(`环境 ${envId} 不属于这段对话`);
+        const file = capture.shotName(chat.chatId, eid, it.turn);
+        fs.writeFileSync(path.join(dir, file), decodePng(b64, `环境 ${envId} 第 ${it.turn} 轮`));
+        written[eid] = file;
+        files++;
+      }
+      let compare = it.compare || null;
+      if (cmpRaw) {
+        compare = capture.compareName(chat.chatId, it.turn);
+        fs.writeFileSync(path.join(dir, compare), decodePng(cmpRaw, `第 ${it.turn} 轮拼图`));
+        files++;
+      }
+      store.upd(it);
+      Object.assign(it, { status: 'done', error: null, shots: written, compare, shotAt: at }); // manual / envEvals 不动
+      turns++;
+    }
+    if (!turns) throw new Error('shots 里没有能对应到轮次的图片（turn 从 1 开始）');
+    Object.assign(chat, { status: 'done', error: null, shotAt: at });
+    store.save(b);
+    return { ok: true, chatId: chat.chatId, turns, files };
+  }],
+  // ---------- 协作者与权限（只有发起人）----------
+  // 每人一条专属链接：名字和「能不能标注」都绑在口令上，页面改名字冒充不了别人
+  ['GET', '/api/collaborators', ({ role, req }) => {
+    mustOwner(role);
     const cfg = loadConfig();
-    const cur = cfg.share || {};
-    cfg.share = { enabled: !!body.enabled, token: body.regenerate || !cur.token ? share.newToken() : cur.token };
-    writeConfig(cfg);
-    const ips = await applyShare();
-    if (cfg.share.enabled && !ips.length) throw new Error('没有找到可用的局域网地址，请确认电脑已连上公司网络');
-    return shareView();
+    const base = publicBase(req);
+    return {
+      viewLink: cfg.guestToken ? `${base}/?s=${cfg.guestToken}` : null,
+      collaborators: Object.entries(cfg.collaborators || {}).map(([token, p]) => ({
+        name: p.name, canEdit: !!p.canEdit, createdAt: p.createdAt || null, link: `${base}/?s=${token}`,
+      })),
+      online: share.online(),
+    };
+  }],
+  ['POST', '/api/collaborators', ({ role, req, body }) => {
+    mustOwner(role);
+    const name = String(body.name || '').trim().slice(0, 30);
+    if (!name) throw new Error('请填协作者名字');
+    const cfg = loadConfig();
+    const collab = { ...(cfg.collaborators || {}) };
+    // 同名视为改权限，保留原口令：同事手上那条链接不会突然失效
+    const exist = Object.entries(collab).find(([, p]) => p.name === name);
+    const token = exist ? exist[0] : crypto.randomBytes(12).toString('base64url');
+    collab[token] = { name, canEdit: body.canEdit !== false, createdAt: exist ? exist[1].createdAt : new Date().toISOString() };
+    writeConfig({ ...cfg, collaborators: collab });
+    return { ok: true, name, canEdit: collab[token].canEdit, link: `${publicBase(req)}/?s=${token}` };
+  }],
+  // 撤销：删掉这个人的口令，他手上的链接立刻失效
+  ['DELETE', '/api/collaborators/:name', ({ role, name }) => {
+    mustOwner(role);
+    const cfg = loadConfig();
+    const collab = {};
+    let removed = 0;
+    for (const [t, p] of Object.entries(cfg.collaborators || {})) {
+      if (p.name === name) removed++;
+      else collab[t] = p;
+    }
+    if (!removed) throw Object.assign(new Error('没有这个协作者'), { code: 404 });
+    writeConfig({ ...cfg, collaborators: collab });
+    return { ok: true, removed };
+  }],
+  // 改发起人密码（已登录的发起人才能改）
+  ['POST', '/api/owner/password', ({ role, body }) => {
+    mustOwner(role);
+    const pw = String(body.password || '');
+    if (pw.length < 6) throw new Error('密码至少 6 位');
+    setOwnerPassword(pw);
+    return { ok: true };
+  }],
+  // 让所有浏览器重新登录：换掉 ownerToken，旧 Cookie 和旧 ?owner= 链接全部失效，
+  // 当前这个浏览器立刻换上新 Cookie，不用重新输密码
+  ['POST', '/api/owner/rotate', ({ role, req, res }) => {
+    mustOwner(role);
+    const token = crypto.randomBytes(12).toString('base64url');
+    writeConfig({ ...loadConfig(), ownerToken: token });
+    res.setHeader('Set-Cookie', `${OWNER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`);
+    return { ok: true };
+  }],
+  // 旧的「局域网分享」入口：现在等价于只读链接，保留读接口给老前端
+  ['GET', '/api/share', ({ req }) => {
+    const token = loadConfig().guestToken || '';
+    return { enabled: true, urls: token ? [`${publicBase(req)}/?s=${token}`] : [], online: share.online() };
   }],
   ['POST', '/api/batches/:id/capture', ({ id, body }) => ({ queued: capture.enqueue(id, pickChats(mustBatch(id), body)) })],
   ['POST', '/api/batches/:id/capture/cancel', ({ id }) => (capture.cancel(id), { ok: true })],
@@ -413,9 +706,48 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
-function serveFile(res, abs) {
+// 图片：支持 ?w=480 返回缩略图（webp，落盘缓存在批次目录的 .thumbs 下）。
+// 列表页一屏几十张 500KB~2MB 的 PNG，走缩略图后单张只有几十 KB。
+// 图片 URL 都带 ?v=<shotAt> 做版本，所以可以放心长缓存。
+const THUMB_WIDTHS = new Set([320, 480, 720, 960]);
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+async function serveImage(res, abs, url) {
+  const ext = path.extname(abs).toLowerCase();
+  const w = Number(url.searchParams.get('w') || 0);
+  if (THUMB_WIDTHS.has(w) && IMAGE_EXT.has(ext)) {
+    const thumbs = path.join(path.dirname(abs), '.thumbs');
+    const out = path.join(thumbs, `${path.basename(abs, ext)}@${w}.webp`);
+    if (!fs.existsSync(out)) {
+      fs.mkdirSync(thumbs, { recursive: true });
+      const tmp = `${out}.${process.pid}.tmp`;
+      try {
+        // 多并发可能同时生成同一张，写临时文件再 rename，谁赢都行
+        await sharp(abs).resize({ width: w, withoutEnlargement: true }).webp({ quality: 72 }).toFile(tmp);
+        fs.renameSync(tmp, out);
+      } catch (e) {
+        fs.existsSync(tmp) && fs.rmSync(tmp, { force: true });
+        if (!fs.existsSync(out)) return serveFile(res, abs, url); // 生成失败就退回原图
+      }
+    }
+    return sendImage(res, out);
+  }
+  return serveFile(res, abs, url);
+}
+
+function sendImage(res, abs) {
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return send(res, 404, { error: 'not found' });
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(abs)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  const type = MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream';
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'public, max-age=31536000, immutable' });
+  fs.createReadStream(abs).pipe(res);
+}
+
+function serveFile(res, abs, url) {
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return send(res, 404, { error: 'not found' });
+  const ext = path.extname(abs).toLowerCase();
+  // 截图不会原地改（改了就换文件名/加 ?v=），可以长缓存；html/js 仍要 no-cache 以便前端自动刷新
+  const cache = IMAGE_EXT.has(ext) ? 'public, max-age=31536000, immutable' : 'no-cache';
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
   fs.createReadStream(abs).pipe(res);
 }
 
@@ -438,30 +770,119 @@ const GUEST_OK = [
 const guestAllowed = (method, pathname) =>
   (method === 'GET' && (pathname === '/' || pathname === '/app.js' || pathname.startsWith('/batches/'))) || GUEST_OK.some(([m, re]) => m === method && re.test(pathname));
 
-const handler = (role) => async (req, res) => {
+// 从本机连过来的请求：只有这些地址算「本机」，其余一律按远程处理
+const isLocalReq = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '');
+const mustOwner = (role) => {
+  if (role !== 'owner') throw Object.assign(new Error('需要发起人口令'), { code: 403 });
+};
+
+const handler = (forcedRole) => async (req, res) => {
   const url = new URL(req.url, `http://${HOST}`);
   const pathname = url.pathname;
+  // forcedRole 只在本机模式的局域网监听里用（那边固定是协作者），其余按口令识别
+  const ident = forcedRole ? { role: forcedRole, name: '', canEdit: forcedRole === 'owner', kind: forcedRole } : identify(url, req);
+  const role = ident?.role || 'guest';
+  // 访问日志：排查「同事说打不开」时能直接看出请求有没有到、被当成谁。
+  // 默认关，LABELPLUS_ACCESS_LOG=1 打开
+  if (process.env.LABELPLUS_ACCESS_LOG === '1') {
+    console.log(`[access] ${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${pathname} role=${role}${ident?.name ? ` name=${ident.name}` : ''}`);
+  }
   try {
-    if (role === 'guest') {
-      const token = loadConfig().share?.token || '';
-      const q = url.searchParams.get('token');
-      // 打开分享链接：校验口令后写入 Cookie，再跳回干净的地址（避免口令留在地址栏里被转发）
-      if (q && share.sameToken(q, token)) {
-        res.writeHead(302, { 'Set-Cookie': `${share.COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`, Location: '/' });
+    // 发起人口令：?owner=口令 → 写 Cookie 后跳回干净地址（免得口令留在地址栏被复制转发出去）
+    const qOwner = url.searchParams.get('owner');
+    if (qOwner && pathname === '/' && share.sameToken(qOwner, loadConfig().ownerToken || '')) {
+      res.writeHead(302, {
+        'Set-Cookie': [
+          `${OWNER_COOKIE}=${encodeURIComponent(loadConfig().ownerToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+          `${share.COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`, // 换回发起人身份，清掉协作者 Cookie
+        ],
+        Location: '/',
+      });
+      return res.end();
+    }
+    // 协作者链接：?s= 只读链接或某人专属口令 → 写 Cookie 后跳回干净地址
+    // 同时清掉 owner Cookie：谁打开哪条链接，就以那条链接的身份说话（否则浏览器里残留的
+    // owner Cookie 会让协作者链接失效，人还是管理员）
+    const qs = url.searchParams.get('s');
+    if (qs && pathname === '/' && (share.sameToken(qs, loadConfig().guestToken || '') || Object.keys(loadConfig().collaborators || {}).some((t) => share.sameToken(qs, t)))) {
+      res.writeHead(302, {
+        'Set-Cookie': [
+          `${share.COOKIE}=${encodeURIComponent(qs)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+          `${OWNER_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+        ],
+        Location: '/',
+      });
+      return res.end();
+    }
+    // 密码登录：不要求当前身份——协作者也能用它「升级」成发起人，成功后清掉协作 Cookie
+    if (req.method === 'POST' && pathname === '/api/login') {
+      const ip = req.socket.remoteAddress || '';
+      const left = loginLocked(ip);
+      if (left) return send(res, 429, { error: `密码错误次数过多，请 ${left} 秒后再试` });
+      const body = await readBody(req);
+      if (!checkOwnerPassword(body.password)) {
+        noteLoginFail(ip);
+        return send(res, 401, { error: '密码不对' });
+      }
+      loginFails.delete(ip);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Set-Cookie': [
+          `${OWNER_COOKIE}=${encodeURIComponent(loadConfig().ownerToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+          `${share.COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+        ],
+      });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    // 登录页：任何身份都能打开（协作者想切成发起人就点这里）
+    if (req.method === 'GET' && pathname === '/login') {
+      if (role === 'owner') {
+        res.writeHead(302, { Location: '/' });
         return res.end();
       }
-      if (!loadConfig().share?.enabled || !share.sameToken(share.cookieToken(req), token)) {
-        if (pathname === '/') return res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' }), res.end('<p style="font:15px sans-serif;padding:40px">需要发起人给的分享链接才能打开（链接可能已失效或协作已关闭）。</p>');
-        return send(res, 401, { error: '需要分享链接' });
-      }
-      if (!guestAllowed(req.method, pathname)) return send(res, 403, { error: '只有发起人可以做这个操作' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(LOGIN_PAGE);
     }
-    let user = '';
+    // 服务器模式：认不出身份（没链接、口令不对、已被撤销）→ 首页给密码登录页
+    if (SERVER_MODE && !ident) {
+      if (req.method === 'GET' && pathname === '/') {
+        // 带了 ?s= 却对不上：说明链接被截断或已被撤销，明确告知，别让人以为要输密码
+        const bad = url.searchParams.get('s');
+        const html = bad
+          ? `<p style="font:15px sans-serif;padding:40px;line-height:1.8">这个协作链接无效，可能已被撤销或复制不完整。<br>
+             请向发起人重新要一条新链接；<a href="/login">发起人可点这里用密码登录</a>。</p>`
+          : LOGIN_PAGE;
+        res.writeHead(bad ? 403 : 200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(html);
+      }
+      return send(res, 401, { error: '需要发起人给的链接或密码登录' });
+    }
+    // （/login 已在上面统一处理，这里不再重定向）
+    // 本机模式（127.0.0.1）保持原样：协作者必须带分享口令。
+    // 服务器模式下远程访问本身就是协作者身份，不再要求分享令牌，写入权限由「可标注名单」控制
+    // 本机模式：局域网上没带任何口令的请求不给看（数据只对拿到链接的人开放）。
+    // 带了协作者/只读口令的请求，identify 已经给出身份；服务器模式不再额外要求口令。
+    if (role === 'guest' && !SERVER_MODE && !ident) {
+      if (pathname === '/') return res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' }), res.end('<p style="font:15px sans-serif;padding:40px">需要发起人给的分享链接才能打开（链接可能已失效或协作已关闭）。</p>');
+      return send(res, 401, { error: '需要分享链接' });
+    }
+    // 协作者只能查看、标注、导出；其余接口（建批次、截图、模型评估、改设置、协作者管理）只有发起人能用
+    if (role === 'guest' && !guestAllowed(req.method, pathname)) {
+      return send(res, 403, { error: '只有发起人可以做这个操作' });
+    }
+    let headerName = '';
     try {
-      user = decodeURIComponent(req.headers['x-labeler'] || '').trim().slice(0, 30);
+      headerName = decodeURIComponent(req.headers['x-labeler'] || '').trim().slice(0, 30);
     } catch {}
-    share.touch(user, role, Number(req.headers['x-viewing']) || null);
-    const ctx = { role, req, user: user || (role === 'owner' ? '发起人' : '协作者') };
+    // 口令绑定的名字优先：改页面上的 X-Labeler 冒充不了别人
+    const user = ident?.name || headerName || (role === 'owner' ? '发起人' : '协作者');
+    const canEdit = canWrite(ident, headerName);
+    // 只把「页面发的心跳」当作在线：/api/status + 带 X-Labeler 头（页面的 api() 总会带，curl 不会）。
+    // 否则 curl、图片、导出这些请求都会把人算成在线，看起来像有好几个发起人
+    if (pathname === '/api/status' && ('x-labeler' in req.headers || ident?.name)) {
+      share.touch(user, role, Number(req.headers['x-viewing']) || null, req.socket.remoteAddress || '');
+    }
+    const ctx = { role, req, res, ident, user, canEdit };
     // 导出：直接返回文件
     const exp = pathname.match(/^\/api\/batches\/([^/]+)\/export(\.jsonl)?$/);
     if (req.method === 'GET' && exp) {
@@ -490,7 +911,7 @@ const handler = (role) => async (req, res) => {
     if (req.method === 'GET' && pathname.startsWith('/batches/')) {
       const abs = path.resolve(store.BATCH_ROOT, '.' + decodeURIComponent(pathname).slice('/batches'.length));
       if (!abs.startsWith(store.BATCH_ROOT + path.sep) || abs.endsWith('.json')) return send(res, 403, { error: 'forbidden' });
-      return serveFile(res, abs);
+      return serveImage(res, abs, url);
     }
     send(res, 404, { error: 'not found' });
   } catch (e) {
@@ -498,14 +919,21 @@ const handler = (role) => async (req, res) => {
   }
 };
 
-const server = http.createServer(handler('owner')).listen(PORT, HOST, () => console.log(`已启动：http://${HOST}:${PORT}`));
-// 上次开着协作的话，启动时恢复局域网监听
-const applyShare = () => share.bindLan(!!loadConfig().share?.enabled, PORT, handler('guest'));
+const server = http.createServer(handler()).listen(PORT, HOST, () => {
+  console.log(`已启动：http://${HOST}:${PORT}`);
+  ensureOwnerToken(); // 监听成功后才生成/补齐凭据
+});
+// 上次开着协作的话，启动时恢复局域网监听。服务器模式（0.0.0.0）已经覆盖全部地址，跳过，避免重复绑定端口
+// 局域网监听不能固定成只读角色：协作者链接（?s=口令）需要按口令识别身份。
+// 没带口令的请求 identify 返回 null，后面按协作者处理（只读）。
+// 本机模式：始终在局域网 IP 上监听，访问一律需要协作者/只读口令（没口令 401）。
+// 服务器模式（HOST=0.0.0.0）已经覆盖全部地址，跳过，避免重复绑定端口。
+const applyShare = () => (SERVER_MODE ? Promise.resolve([]) : share.bindLan(true, PORT, handler()));
 applyShare().then((ips) => ips.length && console.log(`局域网协作已开启：${ips.join('、')}`));
 
 // 换了网络（比如从有线切到 Wi-Fi）后地址会变：每 30 秒检查一次，自动在新地址上重新监听，分享链接随之更新
 setInterval(async () => {
-  if (!loadConfig().share?.enabled) return;
+  if (SERVER_MODE) return;
   const want = share.lanAddresses().sort().join(',');
   const bound = share.urls(PORT, '').map((u) => new URL(u).hostname).sort().join(',');
   if (want && want !== bound) {

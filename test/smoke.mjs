@@ -16,7 +16,7 @@ const cfgFile = path.join(os.tmpdir(), `labelplus-smoke-${port}.json`);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'labelplus-profile-'));
 // 用临时批次目录，避免和正在运行的服务同时读写真实批次
 const batches = fs.mkdtempSync(path.join(os.tmpdir(), 'labelplus-batches-'));
-fs.writeFileSync(cfgFile, JSON.stringify({ baseUrl: `http://127.0.0.1:${lp.port}/v1`, apiKey: 'k', model: 'fake-vlm' }));
+fs.writeFileSync(cfgFile, JSON.stringify({ baseUrl: `http://127.0.0.1:${lp.port}/v1`, apiKey: 'k', model: 'fake-vlm', share: { enabled: true } }));
 const child = spawn(process.execPath, ['server.mjs'], {
   cwd: ROOT,
   env: { ...process.env, PORT: String(port), LABELPLUS_BASE: `http://127.0.0.1:${lp.port}/labelplusapi`, LABELPLUS_CONFIG: cfgFile, LABELPLUS_PROFILE: profile, LABELPLUS_BATCHES: batches, LABELPLUS_LOGIN_HEADLESS: '1' },
@@ -177,40 +177,37 @@ try {
   assert.equal((await (await call('GET', `/api/batches/${b3}`)).json()).source.device, 'pc');
   await call('DELETE', `/api/batches/${b2}`);
 
-  // 局域网协作：开启后同事凭分享链接访问，只能看、标注、导出；标注记录修改人
-  const sh = await json('POST', '/api/share', { enabled: true });
-  if (sh.urls.length) {
-    const u = new URL(sh.urls[0]);
-    const lan = `${u.protocol}//${u.host}`;
-    assert.equal((await fetch(`${lan}/api/status`)).status, 401); // 没口令
-    const go = await fetch(sh.urls[0], { redirect: 'manual' });
-    assert.equal(go.status, 302);
-    const cookie = go.headers.get('set-cookie').split(';')[0];
-    const g = (p, o = {}) => fetch(lan + p, { ...o, headers: { 'Content-Type': 'application/json', Cookie: cookie, 'X-Labeler': encodeURIComponent('张三'), ...(o.headers || {}) } });
-    assert.equal((await (await g('/api/status')).json()).role, 'guest');
-    assert.equal((await g(`/api/batches/${batchId}`)).status, 200);
-    const pr = await (await g(`/api/batches/${batchId}/items/${second.id}`, { method: 'PATCH', body: JSON.stringify({ manual: { gsb: -1 } }) })).json();
-    // 多人各存一份：张三的打分不覆盖发起人的备注，汇总取平均
-    assert.deepEqual([pr.manuals['张三'].gsb, pr.manuals['发起人'].note, pr.manual.gsb], [-1, 'smoke', -0.25]);
-    const pr2 = await (await g(`/api/batches/${batchId}/items/${second.id}`, { method: 'PATCH', body: JSON.stringify({ manual: { gsb: 0 } }), headers: { 'X-Labeler': encodeURIComponent('李四') } })).json();
-    assert.deepEqual(Object.keys(pr2.manuals).sort(), ['发起人', '张三', '李四']);
-    assert.equal(pr2.manual.gsb, -0.17); // (0.5 - 1 + 0) / 3
-    assert.equal((await g('/api/batches', { method: 'POST', body: '{}' })).status, 403);
-    assert.equal((await g('/api/share')).status, 403);
-    const sync = await json('GET', `/api/batches/${batchId}/manual?since=`);
-    assert.ok(sync.items.find((x) => x.id === second.id).manuals['李四']);
-    assert.ok((await json('GET', '/api/status')).share.online.some((p) => p.name === '张三'));
-    // 可标注名单：只允许张三；李四能看不能标
-    await json('POST', '/api/config', { allowNames: '张三' });
-    const gOther = (p, o = {}) => fetch(lan + p, { ...o, headers: { 'Content-Type': 'application/json', Cookie: cookie, 'X-Labeler': encodeURIComponent('李四'), ...(o.headers || {}) } });
-    assert.equal((await (await gOther('/api/status')).json()).canWrite, false);
-    assert.equal((await gOther(`/api/batches/${batchId}/items/${second.id}`, { method: 'PATCH', body: JSON.stringify({ manual: { gsb: 1 } }) })).status, 403);
-    assert.equal((await (await g('/api/status')).json()).canWrite, true);
-    assert.equal((await g(`/api/batches/${batchId}/items/${second.id}`, { method: 'PATCH', body: JSON.stringify({ manual: { gsb: -0.5 } }) })).status, 200);
-    await json('POST', '/api/config', { allowNames: '' });
-    await json('POST', '/api/share', { enabled: false });
-    assert.ok(await fetch(`${lan}/api/status`, { headers: { Cookie: cookie } }).then(() => false, () => true)); // 关闭后不再监听
-  } else console.log('（没有局域网地址，跳过协作测试）');
+  // 协作者链接：名字和权限绑在链接上；可撤销；还能生成只读链接
+  const c1 = await json('POST', '/api/collaborators', { name: '张三', canEdit: true });
+  const c2 = await json('POST', '/api/collaborators', { name: '李四', canEdit: false });
+  const u = new URL(c1.link);
+  const lan = `${u.protocol}//${u.host}`;
+  const tok = (link) => new URL(link).searchParams.get('s');
+  const as = (link, name) => (p, o = {}) => fetch(lan + p + (p.includes('?') ? '&' : '?') + 's=' + tok(link), {
+    ...o, headers: { 'Content-Type': 'application/json', ...(name ? { 'X-Labeler': encodeURIComponent(name) } : {}), ...(o.headers || {}) },
+  });
+  const g1 = as(c1.link), g2 = as(c2.link);
+  assert.equal((await (await g1('/api/status')).json()).role, 'guest');
+  assert.equal((await (await g1('/api/status')).json()).canWrite, true);
+  assert.equal((await (await g2('/api/status')).json()).canWrite, false); // 只读协作者
+  assert.equal((await g1(`/api/batches/${batchId}`)).status, 200);
+  // 张三能标，且名字由链接决定（不认请求头）
+  const pr = await (await g1(`/api/batches/${batchId}/items/${second.id}`, { method: 'PATCH', body: JSON.stringify({ manual: { gsb: -1 } }) })).json();
+  assert.deepEqual([pr.manuals['张三'].gsb, pr.manuals['发起人'].note, pr.manual.gsb], [-1, 'smoke', -0.25]);
+  // 只读协作者不能标，也不能建批次/改设置
+  assert.equal((await g2(`/api/batches/${batchId}/items/${second.id}`, { method: 'PATCH', body: JSON.stringify({ manual: { gsb: 1 } }) })).status, 403);
+  assert.equal((await g1('/api/batches', { method: 'POST', body: '{}' })).status, 403);
+  assert.equal((await g1('/api/collaborators')).status, 403);
+  // 撤销李四：他的链接立刻失效（本机模式下不带有效口令一律 401）
+  await call('DELETE', '/api/collaborators/' + encodeURIComponent('李四'));
+  assert.equal((await g2('/api/status')).status, 401);
+  // 只读链接
+  const ro = (await json('GET', '/api/collaborators')).viewLink;
+  assert.ok(ro);
+  const g3 = as(ro);
+  assert.equal((await (await g3('/api/status')).json()).canWrite, false);
+  // 协作时能看到谁在线
+  assert.ok((await json('GET', '/api/status')).share.online.some((p) => p.name === '张三'));
   console.log('冒烟通过：Cookie 校验、解析、拉取 2 段对话、截图 3 轮 × 2 环境 + 拼图、单条对比评估、人工偏好、Excel（截图按行归属）、JSONL、局域网协作');
 } finally {
   if (batchId) await call('DELETE', `/api/batches/${batchId}`).catch(() => {});

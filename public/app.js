@@ -157,11 +157,15 @@ async function refreshStatus() {
   }
   S.role = s.role || 'owner';
   S.canWrite = s.canWrite !== false;
+  S.serverMode = !!s.serverMode; // 服务器部署：没有显示器，弹窗登录用不了
+  S.identity = s.identity || (S.role === 'owner' ? 'owner' : 'guest');
+  if (s.me) S.me = s.me; // 口令绑定的名字，不允许改
   S.share = s.share || { enabled: false, online: [] };
   document.body.classList.toggle('guest', S.role === 'guest');
   renderPresence();
   if (S.role === 'guest') {
-    $('cookieState').innerHTML = '<span class="dot on"></span>协作模式（由发起人负责截图和模型评估）';
+    // 协作者也能切成发起人：点这里输密码即可（会清掉协作 Cookie）
+    $('cookieState').innerHTML = '<span class="dot on"></span>协作模式（由发起人负责截图和模型评估） · <a href="/login">发起人登录</a>';
     $('queueState').textContent = s.capture.running ? `发起人正在截图 · 队列剩余 ${s.capture.queue} 段对话` : '';
     return s;
   }
@@ -169,9 +173,10 @@ async function refreshStatus() {
   renderLoginState(s.login);
   const c = s.capture;
   if (c.paused) {
-    $('queueState').innerHTML = `<span class="pausebar">截图已暂停：${esc(c.pauseReason)} <button type="button" id="btnCk2">登录获取</button> <button type="button" id="btnResume">继续</button></span>`;
+    // 服务器模式没有可弹出的 Chrome，「登录获取」换成提示手动粘贴
+    $('queueState').innerHTML = `<span class="pausebar">截图已暂停：${esc(c.pauseReason)} ${S.serverMode ? '<span class="hint">（服务器模式：请在「更新 Cookie」里手动粘贴 cURL）</span>' : '<button type="button" id="btnCk2">登录获取</button>'} <button type="button" id="btnResume">继续</button></span>`;
     $('btnResume').onclick = () => act(() => api('POST', '/api/capture/resume'), '已继续');
-    $('btnCk2').onclick = startLogin;
+    if ($('btnCk2')) $('btnCk2').onclick = startLogin;
   } else {
     $('queueState').textContent = c.running ? `截图中 ${c.active} 路并发 · 队列剩余 ${c.queue} 段对话` : c.queue ? `队列 ${c.queue} 段对话` : '';
   }
@@ -185,8 +190,11 @@ async function openCookie(msg) {
   $('ckMsg').textContent = '';
   if (msg) $('ckLoginMsg').innerHTML = `<span class="err">${esc(msg)}</span>`;
   $('ckSaved').textContent = c.hasCookie ? `当前：${c.cookieMask}${c.cookieSavedAt ? `，保存于 ${new Date(c.cookieSavedAt).toLocaleString('zh-CN')}` : ''}` : '当前未配置';
+  // 服务器模式：隐藏「打开 Chrome 登录」整块，只留手动粘贴
+  $('ckAuto').hidden = S.serverMode;
+  if ($('ckServerHint')) $('ckServerHint').hidden = !S.serverMode;
   if (!$('dlgCookie').open) $('dlgCookie').showModal();
-  $('ckLogin').focus();
+  (S.serverMode ? $('ckText') : $('ckLogin')).focus();
 }
 $('btnCookie').onclick = () => openCookie();
 
@@ -209,6 +217,8 @@ function renderLoginState(l) {
   lastLogin = l.status;
 }
 async function startLogin() {
+  // 服务器上没有显示器，别让用户白等 10 分钟
+  if (S.serverMode) return toast('服务器模式不支持弹窗登录，请手动粘贴 cURL', true);
   try {
     const link = S.cur?.source?.link || $('nLink')?.value || '';
     renderLoginState(await api('POST', '/api/cookie/login', { link }));
@@ -258,7 +268,8 @@ async function openSettings() {
   $('fLabels').value = c.fieldLabels;
   $('fLabelsDefault').textContent = `内置显示名：${c.defaultLabels.split('\n').join('，')}（在上面写同名字段可覆盖）`;
   $('sMsg').textContent = '';
-  renderShare(await api('GET', '/api/share').catch(() => ({ enabled: false, urls: [], online: [] })));
+  loadCollab();
+  $('allowBox').hidden = S.serverMode; // 服务器模式用链接控制权限，名单只在 Mac 本机有用
   $('dlgSettings').showModal();
 }
 async function saveSettings() {
@@ -273,31 +284,128 @@ async function saveSettings() {
 }
 $('btnSettings').onclick = openSettings;
 
-// 协作开关立即生效（不用点保存）
-function renderShare(v) {
-  $('shOn').checked = v.enabled;
-  $('shRegen').disabled = !v.enabled;
-  $('shBox').innerHTML = v.enabled
-    ? `${v.urls.map((u) => `<div class="row" style="margin-top:4px"><code style="word-break:break-all">${esc(u)}</code><button type="button" class="sm" data-copy="${esc(u)}">复制链接</button></div>`).join('')}
-       <div style="margin-top:4px">在线：${(v.online || []).map((p) => esc(p.name)).join('、') || '暂无'}</div>`
-    : '未开启。';
-  if (v.enabled) $('shBox').innerHTML += '<div style="margin-top:4px">换了网络后地址会变，请重新复制上面的链接发给同事（旧链接会失效）。</div>';
-  $('shBox').querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('分享链接已复制，发给同事即可'), () => toast('复制失败，请手动选中复制', true))));
-}
-async function setShare(body) {
+$('pwSet').onclick = async () => {
+  const pw = $('pwNew').value;
+  if (pw.length < 6) return ($('pwMsg').innerHTML = '<span class="err">至少 6 位</span>');
   try {
-    renderShare(await api('POST', '/api/share', body));
+    await api('POST', '/api/owner/password', { password: pw });
+    $('pwNew').value = '';
+    $('pwMsg').innerHTML = '<span class="ok">密码已更新，下次登录用新密码</span>';
+  } catch (e) {
+    $('pwMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+};
+
+$('pwRotate').onclick = async () => {
+  if (!confirm('确认让所有浏览器的管理员身份失效？你自己会保持登录，其他人需要重新输密码或用新链接。')) return;
+  try {
+    await api('POST', '/api/owner/rotate');
+    $('pwMsg').innerHTML = '<span class="ok">已失效全部旧会话，你自己不受影响</span>';
+    refreshStatus();
+    loadCollab();
+  } catch (e) {
+    $('pwMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+};
+
+// ---------- 协作者与权限 ----------
+// 每人一条链接，名字和 canEdit 都绑在口令上（服务端判定，前端只负责展示和复制）
+// 复制链接：http 页面里没有 navigator.clipboard（只有 HTTPS / localhost 才有），
+// 用 textarea + execCommand 兜底；还不行就把链接以「已选中」的输入框显示在面板里，按 ⌘/Ctrl+C 即可
+async function copyText(t, anchor) {
+  let ok = false;
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    ok = await navigator.clipboard.writeText(t).then(() => true, () => false);
+  }
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = t;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;padding:0;border:0';
+    // 必须放进当前打开的 <dialog> 里：模态弹窗外面的节点是 inert 的，
+    // 挂到 body 上即使 focus() 也拿不到焦点，execCommand 会「成功」但复制到空内容
+    (document.querySelector('dialog[open]') || document.body).appendChild(ta);
+    ta.focus(); // select() 不一定拿走焦点，不 focus 时 execCommand 可能复制到空内容
+    ta.select();
+    ta.setSelectionRange(0, t.length);
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+  }
+  if (ok) {
+    toast('链接已复制，发给对应的人');
+    return;
+  }
+  // 兜底：在按钮下面显示一个已选中的输入框
+  showManualCopy(t, anchor);
+}
+
+function showManualCopy(t, anchor) {
+  const row = anchor?.parentElement;
+  if (!row) return window.prompt('复制被浏览器拦了，请手动复制：', t);
+  row.querySelector('.manual-copy')?.remove();
+  const box = document.createElement('div');
+  box.className = 'manual-copy';
+  box.style.cssText = 'margin-top:6px;width:100%';
+  box.innerHTML = '<div class="hint" style="margin:0 0 4px">自动复制被浏览器拦了，下面已全选，按 ⌘C / Ctrl+C 即可</div>';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.readOnly = true;
+  input.value = t;
+  input.style.cssText = 'width:100%;box-sizing:border-box;font:inherit;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px';
+  box.appendChild(input);
+  row.after(box);
+  input.focus();
+  input.select();
+}
+
+async function loadCollab() {
+  const v = await api('GET', '/api/collaborators').catch(() => null);
+  if (!v) {
+    $('collabBox').innerHTML = '<div class="hint">只有发起人能看到这一块。</div>';
+    return;
+  }
+  const rows = [];
+  if (v.viewLink) {
+    rows.push(`<div class="row"><span><b>只读链接</b> <span class="tag">只能看和导出</span></span><span class="spacer"></span><button type="button" class="sm" data-copy="${esc(v.viewLink)}">复制</button></div>
+      <div class="hint" style="word-break:break-all;margin:2px 0 0">${esc(v.viewLink)}</div>`);
+  }
+  for (const c of v.collaborators) {
+    rows.push(`<div class="row" style="margin-top:8px"><span><b>${esc(c.name)}</b> <span class="tag">${c.canEdit ? '可标注' : '只读'}</span></span><span class="spacer"></span>
+      <button type="button" class="sm" data-copy="${esc(c.link)}">复制链接</button>
+      <button type="button" class="sm" data-del="${esc(c.name)}">撤销</button></div>`);
+  }
+  if (!v.collaborators.length) rows.push('<div class="hint" style="margin-top:6px">还没有添加协作者。</div>');
+  if (v.online?.length) {
+    const who = (p) => `${esc(p.name)}（${p.role === 'owner' ? '发起人' : '协作者'}${p.client ? ` ${String(p.client).split('.').slice(-2).join('.')}` : ''}）`;
+    rows.push(`<div class="hint" style="margin-top:8px">在线：${v.online.map(who).join('、')}</div>`);
+  }
+  $('collabBox').innerHTML = rows.join('');
+  $('collabBox').querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => copyText(b.dataset.copy, b)));
+  $('collabBox').querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
+    if (!confirm(`撤销「${b.dataset.del}」？他手上的链接会立刻失效。`)) return;
+    await api('DELETE', `/api/collaborators/${encodeURIComponent(b.dataset.del)}`).catch((e) => toast(e.message, true));
+    loadCollab();
+    refreshStatus();
+  }));
+}
+
+$('cAdd').onclick = async () => {
+  const name = $('cName').value.trim();
+  if (!name) return toast('先填协作者名字', true);
+  try {
+    const r = await api('POST', '/api/collaborators', { name, canEdit: $('cEdit').checked });
+    $('cName').value = '';
+    $('cMsg').innerHTML = `<span class="ok">已生成 ${esc(r.name)} 的链接（${r.canEdit ? '可标注' : '只读'}），点上面的「复制链接」发给他。</span>`;
+    loadCollab();
     refreshStatus();
   } catch (e) {
-    toast(e.message, true);
-    renderShare(await api('GET', '/api/share'));
+    $('cMsg').innerHTML = `<span class="err">${esc(e.message)}</span>`;
   }
-}
-$('shOn').onchange = (e) => {
-  if (e.target.checked) ensureName();
-  setShare({ enabled: e.target.checked });
 };
-$('shRegen').onclick = () => confirm('重新生成后，之前发出去的链接会立即失效，同事需要用新链接重新打开。继续？') && setShare({ enabled: true, regenerate: true });
 $('sSave').onclick = async () => {
   try {
     await saveSettings();
@@ -545,14 +653,25 @@ async function syncManual() {
 function renderPresence() {
   const list = S.share.online || [];
   const show = S.share.enabled || S.role === 'guest';
+  // 口令绑定的协作者名字是固定的，不给改
+  const bound = S.identity === 'collaborator';
   $('presence').hidden = !show;
-  $('btnName').hidden = !show;
+  $('btnName').hidden = !show || bound;
   $('btnName').textContent = S.me ? `我：${S.me}` : '设置名字';
   if (!show) return;
-  $('presence').innerHTML = `协作中 · ${list.length} 人在线：${list.map((p) => `<span class="tag" title="${p.itemId ? `正在看第 ${p.itemId} 条` : ''}">${esc(p.name)}${p.role === 'owner' ? '（发起人）' : ''}${p.name === S.me ? '（我）' : ''}</span>`).join('') || '—'}`;
+  // 同一个名字可能来自不同机器（比如两个人都拿着 owner 链接），用 IP 末两段区分
+  const dup = {};
+  for (const p of list) dup[p.name] = (dup[p.name] || 0) + 1;
+  const label = (p) => {
+    const who = p.role === 'owner' ? '发起人' : '协作者';
+    const ip = p.client && dup[p.name] > 1 ? ` ${String(p.client).split('.').slice(-2).join('.')}` : '';
+    return `${esc(p.name)}（${who}${ip}）${p.name === S.me ? '（我）' : ''}`;
+  };
+  $('presence').innerHTML = `协作中 · ${list.length} 人在线：${list.map((p) => `<span class="tag" title="${p.itemId ? `正在看第 ${p.itemId} 条` : ''}">${label(p)}</span>`).join('') || '—'}`;
 }
 
 function ensureName(force) {
+  if (S.identity === 'collaborator') return; // 名字由链接决定，改不了
   if (S.me && !force) return;
   const n = (prompt('你的名字（标注时记录是谁改的）', S.me || '') || '').trim().slice(0, 30);
   if (n) {
@@ -933,10 +1052,14 @@ function populateFilter() {
   sel.value = S.filter;
 }
 
+// 列表卡片用缩略图：原图单张 500KB~2MB，一屏几十张根本加载不完。
+// 服务端按 ?w= 生成 webp 并落盘缓存，URL 里的 ?v=<shotAt> 保证换图后不会命中旧缓存
+const thumbUrl = (u, w = 320) => (u ? `${u}${u.includes('?') ? '&' : '?'}w=${w}` : u);
+
 function cardHtml(it) {
   const sel = S.sel.has(it.id);
   const envs = S.cur.envs;
-  const thumbs = envs.map((e, k) => `<div class="c">${it.images[e.id] ? `<img src="${it.images[e.id]}" alt="" loading="lazy" />` : `<span>${it.status === 'done' ? '无此轮' : ST[it.status]}</span>`}${envs.length > 1 ? `<span class="lb">${L[k]} ${esc(e.name)}</span>` : ''}</div>`).join('');
+  const thumbs = envs.map((e, k) => `<div class="c">${it.images[e.id] ? `<img src="${thumbUrl(it.images[e.id])}" alt="" loading="lazy" decoding="async" />` : `<span>${it.status === 'done' ? '无此轮' : ST[it.status]}</span>`}${envs.length > 1 ? `<span class="lb">${L[k]} ${esc(e.name)}</span>` : ''}</div>`).join('');
   const ev = it.eval?.status ? `<span class="badge ${it.eval.status === 'failed' ? 'failed' : it.eval.status === 'done' ? 'done' : ''}">${EV[it.eval.status]}</span>` : '';
   const mp = modelPref(it);
   const scores = envs.map((_, k) => modelScore(it, k)).filter((x) => typeof x === 'number');
@@ -1216,7 +1339,7 @@ function renderViewer(force) {
     <h3 style="margin:8px 0 4px">${it.id}. ${esc(it.query)}</h3>
     <div class="row hint"><span class="badge ${it.status}">${ST[it.status]}</span>
       ${it.shotAt ? `截于 ${new Date(it.shotAt).toLocaleString('zh-CN')}` : ''}
-      <a href="${esc(S.cur.source.link.replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a>
+      <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a>
       ${it.compareImage ? `<a href="${it.compareImage}" download>下载拼图</a> <button type="button" class="sm" id="vCopy">复制拼图</button>` : ''}</div>
     ${it.error ? `<p class="${it.status === 'failed' ? 'err' : 'warn'} hint">${esc(it.error)}</p>` : ''}
     <div class="row" style="margin-top:8px">
@@ -1312,7 +1435,7 @@ $('expJsonl').onclick = () => {
 // ---------- 启动 ----------
 (async () => {
   let s = await refreshStatus();
-  if (S.role === 'guest' || s?.share?.enabled) ensureName();
+  if (S.identity === 'viewer') ensureName(); // 只读链接没有绑定名字，让他在线列表里有个称呼
   await refresh().catch(() => {});
   const last = localStorage.getItem('lpBatch');
   const first = S.batches.find((b) => b.id === last) || S.batches[0];
