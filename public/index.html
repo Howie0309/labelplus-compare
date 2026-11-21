@@ -157,7 +157,7 @@
 
 <dialog id="dlgExport" aria-labelledby="t-exp">
   <h2 id="t-exp" style="margin-top:0">导出</h2>
-  <p class="hint" style="margin:0 0 8px">每轮一行。序号、chat_id、轮次、query 固定导出；各环境截图各占一列并锚定在本行，导出的 Excel 可直接上传到「自动评估」，在 Prompt 里用 <code>{{query}}</code>、<code>{{上文}}</code>，并勾选截图列做多模态 judge。</p>
+  <p class="hint" style="margin:0 0 8px">每轮一行。序号、chat_id、轮次、query、labelplus 链接固定导出；各环境截图各占一列并锚定在本行，导出的 Excel 可直接上传到「自动评估」，在 Prompt 里用 <code>{{query}}</code>、<code>{{上文}}</code>，并勾选截图列做多模态 judge。</p>
   <div id="expFields" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px"></div>
   <div class="row" style="margin-top:8px"><button type="button" id="expAll">全选</button><button type="button" id="expNone">全不选</button></div>
   <fieldset style="border:none;padding:0;margin:12px 0 0">
