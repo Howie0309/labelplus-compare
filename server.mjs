@@ -760,7 +760,7 @@ function match(method, pathname) {
 
 // 协作者（局域网访问）能用的接口：查看、人工标注、导出、看谁在线。其余（设置、Cookie、建批次、截图、模型评估、删除）只有发起人能用
 const GUEST_OK = [
-  ['GET', /^\/api\/status$/], ['GET', /^\/api\/batches$/], ['GET', /^\/api\/batches\/[^/]+$/], ['GET', /^\/api\/batches\/[^/]+\/manual$/],
+  ['GET', /^\/api\/status$/], ['GET', /^\/api\/batches$/], ['GET', /^\/api\/batches\/[^/]+$/], ['GET', /^\/api\/batches\/[^/]+\/manual$/], ['GET', /^\/api\/batches\/[^/]+\/updates$/],
   ['PATCH', /^\/api\/batches\/[^/]+\/items\/\d+$/], ['GET', /^\/api\/batches\/[^/]+\/export(\.jsonl)?$/],
 ];
 const guestAllowed = (method, pathname) =>

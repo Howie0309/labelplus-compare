@@ -565,10 +565,13 @@ async function refresh() {
   if (S.view === 'batch' && S.cur) {
     try {
       await mergeBatch(S.cur.id);
-    } catch {
-      S.view = 'new';
-      S.cur = null;
-      renderNew();
+    } catch (e) {
+      // 只有「批次不存在」才回到新建页；权限/网络抖动不要清空界面，否则看着像闪退
+      if (e?.status === 404 || /批次不存在/.test(e?.message || '')) {
+        S.view = 'new';
+        S.cur = null;
+        renderNew();
+      }
     }
   }
   renderList();
