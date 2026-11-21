@@ -103,6 +103,11 @@
   .gsb button[aria-pressed=true].A { background:var(--a); } .gsb button[aria-pressed=true].B { background:var(--b); }
   .gsb button[aria-pressed=true].S { background:#6b7280; }
   .gsb button[aria-pressed=true] b, .gsb button[aria-pressed=true] small { color:#fff; }
+  .gsb.q4 { grid-template-columns:repeat(4, 1fr); }
+  .gsb.q4 button[aria-pressed=true] { background:#374151; }
+  /* 查看器操作：两列等宽，主操作在左上 */
+  .vacts { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  .vacts button { width:100%; }
   details summary { cursor:pointer; color:var(--sub); font-size:13px; }
   ol.ctx { margin:4px 0 0; padding-left:20px; color:var(--sub); font-size:13px; }
 

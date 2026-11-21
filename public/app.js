@@ -1367,23 +1367,21 @@ function renderViewer(force) {
       ${it.shotAt ? `截于 ${new Date(it.shotAt).toLocaleString('zh-CN')}` : ''}
       <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a></div>
     ${it.error ? `<p class="${it.status === 'failed' ? 'err' : 'warn'} hint">${esc(it.error)}</p>` : ''}
-    <div class="row" style="margin-top:8px">
-      <button type="button" id="vShoot" class="owner-only" title="整段对话重截，会清空该对话各轮的评估与人工标注">重截这段对话</button>
+    <div class="vacts">
       <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button>
-      ${it.compareImage ? `<a href="${it.compareImage}" download><button type="button" class="sm">下载拼图</button></a><button type="button" class="sm" id="vCopy">复制拼图</button>` : ''}</div>
+      <button type="button" id="vShoot" class="owner-only" title="整段对话重截，会清空该对话各轮的评估与人工标注">重截这段对话</button>
+      ${it.compareImage ? `<button type="button" id="vDown">下载拼图</button><button type="button" id="vCopy">复制拼图</button>` : ''}</div>
 
     <h4 style="margin:16px 0 6px">人工${multi() ? '偏好' : '评级'} <span class="hint" style="font-weight:400">快捷键 ${multi() ? '1–5' : '1–3'}</span>${S.canWrite ? '' : ' <span class="warn">你不在可标注名单里，只能查看</span>'}</h4>
     ${manual}
-    <div class="row" style="margin-top:10px;align-items:center"><span class="hint" style="white-space:nowrap">QU 评分</span>
-      <div class="gsb" role="group" aria-label="QU 评分" ${S.canWrite ? '' : 'style="opacity:.5;pointer-events:none"'}>${[0, 1, 2, 3].map((q) => `<button type="button" data-qu="${q}" aria-pressed="${m.quScore === q}" title="QU ${q}（Shift+${q + 1}）"><b>${q}</b></button>`).join('')}</div>
-    </div>
-    <textarea id="qNote" rows="2" placeholder="QU 备注" ${S.canWrite ? '' : 'readonly'}>${esc(m.quNote || '')}</textarea>
+    <h4 style="margin:14px 0 6px">QU 评分 <span class="hint" style="font-weight:400">快捷键 Shift+1–4，再点一次取消</span></h4>
+    <div class="gsb q4" role="group" aria-label="QU 评分" ${S.canWrite ? '' : 'style="opacity:.5;pointer-events:none"'}>${[0, 1, 2, 3].map((q) => `<button type="button" data-qu="${q}" aria-pressed="${m.quScore === q}" title="QU ${q}（Shift+${q + 1}）"><b>${q}</b></button>`).join('')}</div>
+    <label class="f" for="vNote">备注</label>
+    <textarea id="vNote" rows="3" ${S.canWrite ? '' : 'readonly placeholder="你不在可标注名单里，只能查看"'}>${esc(m.note || '')}</textarea>
     ${m.at ? `<p class="hint" style="margin:4px 0 0">我的标注${m.by && m.by !== S.me ? `（记在 ${esc(m.by)} 名下）` : ''} · ${new Date(m.at).toLocaleString('zh-CN')} 修改</p>` : ''}
     ${othersMarks(it).length ? `<details style="margin-top:4px"><summary class="hint">其他人也标了（${othersMarks(it).length} 人）${diverge(it) ? ' · <span class="warn">有分歧</span>' : ''}</summary>
       <ul class="ctx">${othersMarks(it).map(([k, x]) => `<li><b>${esc(k)}</b>：${esc(markText(x))}</li>`).join('')}</ul></details>` : ''}
     ${(S.share.online || []).filter((p) => p.name !== S.me && p.itemId === it.id).map((p) => `<p class="hint warn" style="margin:2px 0 0">${esc(p.name)} 也正在看这一条</p>`).join('')}
-    <label class="f" for="vNote">备注</label>
-    <textarea id="vNote" rows="3" ${S.canWrite ? '' : 'readonly placeholder="你不在可标注名单里，只能查看"'}>${esc(m.note || '')}</textarea>
 
     <h4 style="margin:16px 0 6px">${multi() ? '对比评估' : '模型评估'}</h4>${evalHtml}
     ${singleHtml ? `<h4 style="margin:16px 0 0">单环境评估</h4><p class="hint" style="margin:2px 0 0">只看这一个环境打分，不和另一个环境比较；与对比评估分开保存。</p>${singleHtml}` : ''}`;
@@ -1399,20 +1397,13 @@ function renderViewer(force) {
   $('vShoot').onclick = () => confirm('重截这段对话的全部轮次？') && act(() => api('POST', `/api/batches/${bid()}/capture`, { ids: [it.id] }), '已加入截图队列');
   $('vEval').onclick = () => act(() => api('POST', `/api/batches/${bid()}/eval`, { ids: [it.id] }), '已提交评估');
   if ($('vCopy')) $('vCopy').onclick = () => copyImage(it.compareImage);
+  if ($('vDown')) $('vDown').onclick = () => Object.assign(document.createElement('a'), { href: it.compareImage, download: '' }).click();
   if (!force) {
     if ($('vside')) $('vside').scrollTop = sideTop;
     if ($('vimgWrap')) $('vimgWrap').scrollTop = wrapTop;
   }
   $('vside').querySelectorAll('[data-gsb]').forEach((b) => (b.onclick = () => setManual('gsb', Number(b.dataset.gsb))));
   $('vside').querySelectorAll('[data-qu]').forEach((b) => (b.onclick = () => setManual('quScore', Number(b.dataset.qu))));
-  $('qNote').onblur = (e) => {
-    if (e.target.value === (myMark(it).quNote || '')) return;
-    api('PATCH', `/api/batches/${bid()}/items/${it.id}`, { manual: { quNote: e.target.value } }).then((r) => {
-      if (r?.manuals) it.manuals = r.manuals;
-      if (r?.manual) it.manual = r.manual;
-      toast('QU 备注已保存');
-    }, (err) => toast(err.message, true));
-  };
   $('vside').querySelectorAll('[data-rating]').forEach((b) => (b.onclick = () => setManual('rating', b.dataset.rating)));
   $('vNote').onblur = (e) => {
     if (e.target.value === (it.manual?.note || '')) return;
