@@ -507,8 +507,12 @@ const routes = [
       // 多人分别标注：按标注人分开存，分数取平均作为汇总；同一个人多次修改覆盖自己的那份
       const gsbIn = 'gsb' in m;
       const gsb = gsbIn ? (GSB.includes(Number(m.gsb)) && m.gsb !== null && m.gsb !== '' ? Number(m.gsb) : null) : undefined;
+      const quIn = 'quScore' in m;
+      const quScore = quIn ? (Number.isInteger(Number(m.quScore)) && Number(m.quScore) >= 0 && Number(m.quScore) <= 3 && m.quScore !== '' && m.quScore !== null ? Number(m.quScore) : null) : undefined;
       store.setManual(it, user, {
         ...(gsbIn ? { gsb } : {}),
+        ...(quIn ? { quScore } : {}),
+        ...('quNote' in m ? { quNote: String(m.quNote ?? '') } : {}),
         ...('rating' in m ? { rating: ['good', 'ok', 'bad'].includes(m.rating) ? m.rating : null } : {}),
         ...('pref' in m && !gsbIn ? { gsb: m.pref === 'same' ? 0 : m.pref === 'A' ? -1 : m.pref === 'B' ? 1 : null } : {}),
         ...('note' in m ? { note: String(m.note ?? '') } : {}),

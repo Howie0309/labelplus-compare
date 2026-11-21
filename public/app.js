@@ -132,7 +132,7 @@ const diverge = (it) => {
   const gs = annotators(it).map((k) => it.manuals[k]?.gsb).filter((g) => typeof g === 'number');
   return gs.length > 1 && Math.max(...gs) - Math.min(...gs) >= 0.5;
 };
-const markText = (m) => (typeof m?.gsb === 'number' ? gsbShort(m.gsb) : m?.note ? '仅备注' : '未标');
+const markText = (m) => [typeof m?.gsb === 'number' ? gsbShort(m.gsb) : '', typeof m?.quScore === 'number' ? `QU ${m.quScore}` : '', m?.note ? `备注：${m.note}` : '', m?.quNote ? `QU备注：${m.quNote}` : ''].filter(Boolean).join('；') || '未标';
 
 function modelGsb(it) {
   const ev = it.eval;
@@ -711,6 +711,9 @@ function filterDefs() {
     defs['by:me'] = ['我标注的', (i) => annotators(i).includes(myName())];
     defs['by:other'] = ['别人也标注的', (i) => othersMarks(i).length > 0];
     defs.diverge = ['多人标注有分歧', (i) => diverge(i)];
+    for (const q of [0, 1, 2, 3]) defs[`q:${q}`] = [`QU ${q}`, (i) => myMark(i).quScore === q];
+    defs.quNone = ['QU 未标', (i) => typeof myMark(i).quScore !== 'number'];
+    defs.quConflict = ['B 更好但 QU 为 0', (i) => myMark(i).gsb > 0 && myMark(i).quScore === 0];
   }
   if (multi()) {
     for (const p of [...L.slice(0, S.cur.envs.length), 'same']) {
@@ -840,7 +843,7 @@ function renderEnum() {
 const STAT_LABELS = {
   scope: '对话 / 轮次总数', done: '截图成功', failed: '失败', queued: '进行中', pending: '未开始',
   evaluated: '模型已评估', rated: '人工已标注', mPref: '模型胜率', hPref: '人工胜率',
-  mAvg: '模型均分', hAvg: '人工均分', avg: '平均总分（单环境）', single: '单评平均', tokens: 'token 用量',
+  mAvg: '模型均分', hAvg: '人工均分', qu: 'QU 分布', avg: '平均总分（单环境）', single: '单评平均', tokens: 'token 用量',
 };
 function statsParts(b) {
   const c = b.counts;
@@ -856,6 +859,11 @@ function statsParts(b) {
   // 胜率与均分：从 prefStats 里拆出来
   const p = prefParts(b);
   for (const k of ['mPref', 'hPref', 'mAvg', 'hAvg', 'avg', 'single']) if (p[k]) parts.push([k, p[k]]);
+  const qs = b.items.map((i) => myMark(i).quScore).filter((q) => typeof q === 'number');
+  if (qs.length) {
+    const dist = [0, 1, 2, 3].map((q) => `${q}:${qs.filter((x) => x === q).length}`).join(' ');
+    parts.push(['qu', `<span title="QU 分布">QU ${dist} · 均 <b class="score">${(qs.reduce((a, x) => a + x, 0) / qs.length).toFixed(2)}</b>（${qs.length} 条）</span>`]);
+  }
   const t = tokenInfo(b.tokens);
   if (t) parts.push(['tokens', t]);
   return parts;
@@ -1280,6 +1288,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeViewer();
   else if (e.key === 'ArrowRight') stepViewer(1);
   else if (e.key === 'ArrowLeft') stepViewer(-1);
+  else if (e.shiftKey && ['!', '@', '#', '$'].includes(e.key)) setManual('quScore', ['!', '@', '#', '$'].indexOf(e.key));
   else if (multi() && ['1', '2', '3', '4', '5'].includes(e.key)) setManual('gsb', GSB[Number(e.key) - 1]);
   else if (['1', '2', '3'].includes(e.key)) setManual('rating', { 1: 'good', 2: 'ok', 3: 'bad' }[e.key]);
   else if ((e.key === 'e' || e.key === 'E') && S.role === 'owner') $('vEval')?.click();
@@ -1356,18 +1365,22 @@ function renderViewer(force) {
     <h3 style="margin:8px 0 4px">${it.id}. ${esc(it.query)}</h3>
     <div class="row hint"><span class="badge ${it.status}">${ST[it.status]}</span>
       ${it.shotAt ? `截于 ${new Date(it.shotAt).toLocaleString('zh-CN')}` : ''}
-      <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a>
-      ${it.compareImage ? `<a href="${it.compareImage}" download>下载拼图</a> <button type="button" class="sm" id="vCopy">复制拼图</button>` : ''}</div>
+      <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a></div>
     ${it.error ? `<p class="${it.status === 'failed' ? 'err' : 'warn'} hint">${esc(it.error)}</p>` : ''}
     <div class="row" style="margin-top:8px">
       <button type="button" id="vShoot" class="owner-only" title="整段对话重截，会清空该对话各轮的评估与人工标注">重截这段对话</button>
-      <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button></div>
+      <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button>
+      ${it.compareImage ? `<a href="${it.compareImage}" download><button type="button" class="sm">下载拼图</button></a><button type="button" class="sm" id="vCopy">复制拼图</button>` : ''}</div>
 
     <h4 style="margin:16px 0 6px">人工${multi() ? '偏好' : '评级'} <span class="hint" style="font-weight:400">快捷键 ${multi() ? '1–5' : '1–3'}</span>${S.canWrite ? '' : ' <span class="warn">你不在可标注名单里，只能查看</span>'}</h4>
     ${manual}
+    <div class="row" style="margin-top:10px;align-items:center"><span class="hint" style="white-space:nowrap">QU 评分</span>
+      <div class="gsb" role="group" aria-label="QU 评分" ${S.canWrite ? '' : 'style="opacity:.5;pointer-events:none"'}>${[0, 1, 2, 3].map((q) => `<button type="button" data-qu="${q}" aria-pressed="${m.quScore === q}" title="QU ${q}（Shift+${q + 1}）"><b>${q}</b></button>`).join('')}</div>
+    </div>
+    <textarea id="qNote" rows="2" placeholder="QU 备注" ${S.canWrite ? '' : 'readonly'}>${esc(m.quNote || '')}</textarea>
     ${m.at ? `<p class="hint" style="margin:4px 0 0">我的标注${m.by && m.by !== S.me ? `（记在 ${esc(m.by)} 名下）` : ''} · ${new Date(m.at).toLocaleString('zh-CN')} 修改</p>` : ''}
     ${othersMarks(it).length ? `<details style="margin-top:4px"><summary class="hint">其他人也标了（${othersMarks(it).length} 人）${diverge(it) ? ' · <span class="warn">有分歧</span>' : ''}</summary>
-      <ul class="ctx">${othersMarks(it).map(([k, x]) => `<li><b>${esc(k)}</b>：${esc(markText(x))}${x.note ? `，备注：${esc(x.note)}` : ''}</li>`).join('')}</ul></details>` : ''}
+      <ul class="ctx">${othersMarks(it).map(([k, x]) => `<li><b>${esc(k)}</b>：${esc(markText(x))}</li>`).join('')}</ul></details>` : ''}
     ${(S.share.online || []).filter((p) => p.name !== S.me && p.itemId === it.id).map((p) => `<p class="hint warn" style="margin:2px 0 0">${esc(p.name)} 也正在看这一条</p>`).join('')}
     <label class="f" for="vNote">备注</label>
     <textarea id="vNote" rows="3" ${S.canWrite ? '' : 'readonly placeholder="你不在可标注名单里，只能查看"'}>${esc(m.note || '')}</textarea>
@@ -1391,6 +1404,15 @@ function renderViewer(force) {
     if ($('vimgWrap')) $('vimgWrap').scrollTop = wrapTop;
   }
   $('vside').querySelectorAll('[data-gsb]').forEach((b) => (b.onclick = () => setManual('gsb', Number(b.dataset.gsb))));
+  $('vside').querySelectorAll('[data-qu]').forEach((b) => (b.onclick = () => setManual('quScore', Number(b.dataset.qu))));
+  $('qNote').onblur = (e) => {
+    if (e.target.value === (myMark(it).quNote || '')) return;
+    api('PATCH', `/api/batches/${bid()}/items/${it.id}`, { manual: { quNote: e.target.value } }).then((r) => {
+      if (r?.manuals) it.manuals = r.manuals;
+      if (r?.manual) it.manual = r.manual;
+      toast('QU 备注已保存');
+    }, (err) => toast(err.message, true));
+  };
   $('vside').querySelectorAll('[data-rating]').forEach((b) => (b.onclick = () => setManual('rating', b.dataset.rating)));
   $('vNote').onblur = (e) => {
     if (e.target.value === (it.manual?.note || '')) return;
