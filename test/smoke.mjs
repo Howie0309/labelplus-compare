@@ -138,6 +138,9 @@ try {
   const header = ws.getRow(1).values.slice(1);
   assert.ok(header.includes('query') && header.includes('截图_线上') && header.includes('截图_策略-genui-联调') && header.includes('上文'));
   assert.ok(header.includes('单评总分(/10)_策略-genui-联调') && header.includes('人工打分(B相对A,-1~1)'));
+  const linkCol = header.indexOf('labelplus链接') + 1;
+  assert.ok(linkCol > 0);
+  assert.match(String(ws.getRow(2).getCell(linkCol).hyperlink), /\/query\/\d+\/\d+/);
   // 每张图按左上角锚点归属单元格（「自动评估」就是这样把图片归到行的）：第 2 轮那一行应正好有两个环境的截图
   const headerOf = (c) => ws.getRow(1).getCell(c).text;
   const rowOfQuery = (q) => { let n = 0; ws.eachRow((row, i) => { if (row.getCell(4).text === q) n = i; }); return n; };
@@ -148,6 +151,7 @@ try {
   assert.equal(images.length, 6);
   const jsonl = (await (await call('GET', `/api/batches/${batchId}/export.jsonl`)).text()).trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(jsonl.length, 3);
+  assert.ok(jsonl.every((x) => x.link.includes(`/query/${x.chat_id}/`)));
   assert.ok(fs.existsSync(jsonl[1].envs[1].image));
   assert.deepEqual([jsonl.find((x) => x.turn === 2).manual.gsb, jsonl.find((x) => x.turn === 2).manual.pref, jsonl[0].manual.gsb], [0.5, 'B', null]);
 
