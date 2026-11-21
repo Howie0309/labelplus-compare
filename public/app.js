@@ -29,6 +29,7 @@ const S = {
   evalTo: Math.max(1, Number(localStorage.getItem('lpEvalTo')) || 100),
   sinced: '', // 增量刷新游标（上次拉到的服务端时间）
   build: '', // 服务端前端版本号，变了自动刷新
+  vsig: '', // 查看器当前条目的签名，没变就不重绘
   role: 'owner', // owner=发起人（本机）；guest=通过分享链接进来的同事
   canWrite: true, // 协作者是否在可标注名单里；不在就只能查看
   share: { enabled: false, online: [] },
@@ -572,7 +573,14 @@ async function refresh() {
   }
   renderList();
   if (S.view === 'batch' && S.cur) renderBatch();
-  if (S.viewer.open) renderViewer(false);
+  // 查看器：数据没变就不重绘，避免轮询时右侧面板滚动位置/展开状态被打断
+  if (S.viewer.open) {
+    const sig = JSON.stringify(S.cur?.items.find((i) => i.id === S.viewer.id) || null) + (S.share.online || []).length;
+    if (sig !== S.vsig) {
+      S.vsig = sig;
+      renderViewer(false);
+    }
+  }
 }
 
 async function openBatch(id) {
@@ -1188,6 +1196,7 @@ const curItem = () => S.cur?.items.find((i) => i.id === S.viewer.id);
 function openViewer(id) {
   S.viewer.open = true;
   S.viewer.id = id;
+  S.vsig = '';
   $('viewer').hidden = false;
   document.body.style.overflow = 'hidden';
   renderViewer(true);
@@ -1205,6 +1214,7 @@ function stepViewer(d) {
   const next = list[list.findIndex((x) => x.id === S.viewer.id) + d];
   if (!next) return toast(d > 0 ? '已经是最后一条' : '已经是第一条');
   S.viewer.id = next.id;
+  S.vsig = '';
   renderViewer(true);
   $('vimgWrap').scrollTop = 0;
 }
@@ -1293,6 +1303,9 @@ const took = (e) => (e?.durationMs ? ` · 耗时 ${Math.round(e.durationMs / 100
 function renderViewer(force) {
   const it = curItem();
   if (!it) return closeViewer();
+  // 重绘前记下两栏的滚动位置，画完还原（否则每次轮询都会跳回顶部）
+  const sideTop = $('vside')?.scrollTop || 0;
+  const wrapTop = $('vimgWrap')?.scrollTop || 0;
   renderStage(force);
   if (!force && document.activeElement?.id === 'vNote') return; // 正在写备注时不刷新，避免打断输入
   const list = visibleItems();
@@ -1370,6 +1383,10 @@ function renderViewer(force) {
   $('vShoot').onclick = () => confirm('重截这段对话的全部轮次？') && act(() => api('POST', `/api/batches/${bid()}/capture`, { ids: [it.id] }), '已加入截图队列');
   $('vEval').onclick = () => act(() => api('POST', `/api/batches/${bid()}/eval`, { ids: [it.id] }), '已提交评估');
   if ($('vCopy')) $('vCopy').onclick = () => copyImage(it.compareImage);
+  if (!force) {
+    if ($('vside')) $('vside').scrollTop = sideTop;
+    if ($('vimgWrap')) $('vimgWrap').scrollTop = wrapTop;
+  }
   $('vside').querySelectorAll('[data-gsb]').forEach((b) => (b.onclick = () => setManual('gsb', Number(b.dataset.gsb))));
   $('vside').querySelectorAll('[data-rating]').forEach((b) => (b.onclick = () => setManual('rating', b.dataset.rating)));
   $('vNote').onblur = (e) => {
