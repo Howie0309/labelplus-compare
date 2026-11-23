@@ -38,7 +38,7 @@ const S = {
 
 async function api(method, url, body) {
   const headers = { 'Content-Type': 'application/json', 'X-Labeler': encodeURIComponent(S.me || '') };
-  if (S.viewer.open) headers['X-Viewing'] = String(S.viewer.id);
+  if (S.viewer.open) Object.assign(headers, { 'X-Viewing': String(S.viewer.id), 'X-Viewing-Batch': encodeURIComponent(S.cur?.id || '') });
   const res = await fetch(url, { method, headers, body: body && JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { cookie: !!data.cookie });
@@ -679,7 +679,7 @@ function renderPresence() {
     const ip = p.client && dup[p.name] > 1 ? ` ${String(p.client).split('.').slice(-2).join('.')}` : '';
     return `${esc(p.name)}（${who}${ip}）${p.name === S.me ? '（我）' : ''}`;
   };
-  $('presence').innerHTML = `协作中 · ${list.length} 人在线：${list.map((p) => `<span class="tag" title="${p.itemId ? `正在看第 ${p.itemId} 条` : ''}">${label(p)}</span>`).join('') || '—'}`;
+  $('presence').innerHTML = `协作中 · ${list.length} 人在线：${list.map((p) => `<span class="tag" title="${p.itemId ? esc(`正在看「${S.batches.find((b) => b.id === p.batchId)?.name || p.batchId || ''}」第 ${p.itemId} 条`) : ''}">${label(p)}</span>`).join('') || '—'}`;
 }
 
 function ensureName(force) {
@@ -1381,7 +1381,7 @@ function renderViewer(force) {
     ${m.at ? `<p class="hint" style="margin:4px 0 0">我的标注${m.by && m.by !== S.me ? `（记在 ${esc(m.by)} 名下）` : ''} · ${new Date(m.at).toLocaleString('zh-CN')} 修改</p>` : ''}
     ${othersMarks(it).length ? `<details style="margin-top:4px"><summary class="hint">其他人也标了（${othersMarks(it).length} 人）${diverge(it) ? ' · <span class="warn">有分歧</span>' : ''}</summary>
       <ul class="ctx">${othersMarks(it).map(([k, x]) => `<li><b>${esc(k)}</b>：${esc(markText(x))}</li>`).join('')}</ul></details>` : ''}
-    ${(S.share.online || []).filter((p) => p.name !== S.me && p.itemId === it.id).map((p) => `<p class="hint warn" style="margin:2px 0 0">${esc(p.name)} 也正在看这一条</p>`).join('')}
+    ${(S.share.online || []).filter((p) => p.name !== S.me && p.batchId === S.cur.id && p.itemId === it.id).map((p) => `<p class="hint warn" style="margin:2px 0 0">${esc(p.name)} 也正在看这一条</p>`).join('')}
 
     <h4 style="margin:16px 0 6px">${multi() ? '对比评估' : '模型评估'}</h4>${evalHtml}
     ${singleHtml ? `<h4 style="margin:16px 0 0">单环境评估</h4><p class="hint" style="margin:2px 0 0">只看这一个环境打分，不和另一个环境比较；与对比评估分开保存。</p>${singleHtml}` : ''}`;

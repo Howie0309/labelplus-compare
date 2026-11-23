@@ -880,7 +880,8 @@ const handler = (forcedRole) => async (req, res) => {
     // 只把「页面发的心跳」当作在线：/api/status + 带 X-Labeler 头（页面的 api() 总会带，curl 不会）。
     // 否则 curl、图片、导出这些请求都会把人算成在线，看起来像有好几个发起人
     if (pathname === '/api/status' && ('x-labeler' in req.headers || ident?.name)) {
-      share.touch(user, role, Number(req.headers['x-viewing']) || null, req.socket.remoteAddress || '');
+      const viewing = { batchId: decodeURIComponent(req.headers['x-viewing-batch'] || '').slice(0, 100), itemId: Number(req.headers['x-viewing']) || null };
+      share.touch(user, role, viewing, req.socket.remoteAddress || '');
     }
     const ctx = { role, req, res, ident, user, canEdit };
     // 导出：直接返回文件

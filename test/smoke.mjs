@@ -211,6 +211,10 @@ try {
   assert.equal((await (await g3('/api/status')).json()).canWrite, false);
   // 协作时能看到谁在线
   assert.ok((await json('GET', '/api/status')).share.online.some((p) => p.name === '张三'));
+  // 「正在看」连批次一起记：不同批次的同号条目不能互相提示
+  await g1('/api/status', { headers: { 'X-Viewing': '1', 'X-Viewing-Batch': encodeURIComponent(batchId) } });
+  const zs = (await json('GET', '/api/status')).share.online.find((p) => p.name === '张三');
+  assert.deepEqual([zs.batchId, zs.itemId], [batchId, 1]);
   console.log('冒烟通过：Cookie 校验、解析、拉取 2 段对话、截图 3 轮 × 2 环境 + 拼图、单条对比评估、人工偏好、Excel（截图按行归属）、JSONL、局域网协作');
 } finally {
   if (batchId) await call('DELETE', `/api/batches/${batchId}`).catch(() => {});
