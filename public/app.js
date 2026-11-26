@@ -1406,9 +1406,12 @@ function renderViewer(force) {
   $('vside').querySelectorAll('[data-qu]').forEach((b) => (b.onclick = () => setManual('quScore', Number(b.dataset.qu))));
   $('vside').querySelectorAll('[data-rating]').forEach((b) => (b.onclick = () => setManual('rating', b.dataset.rating)));
   $('vNote').onblur = (e) => {
-    if (e.target.value === (it.manual?.note || '')) return;
-    it.manual = { ...(it.manual || {}), note: e.target.value };
+    if (e.target.value === (myMark(it).note || '')) return;
+    // 和打分一样先写进「我的标注」，否则紧接着点分数重绘时备注框会被旧值清空
+    it.manuals ??= {};
+    it.manuals[myName()] = { ...(it.manuals[myName()] || {}), note: e.target.value, at: new Date().toISOString() };
     api('PATCH', `/api/batches/${bid()}/items/${it.id}`, { manual: { note: e.target.value } }).then((r) => {
+      if (r?.manuals) it.manuals = r.manuals;
       if (r?.manual) it.manual = r.manual;
       toast('备注已保存');
     }, (err) => toast(err.message, true));
