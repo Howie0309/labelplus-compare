@@ -1304,9 +1304,11 @@ async function setManual(k, v) {
   it.manuals[myName()] = { ...(it.manuals[myName()] || {}), [k]: val, at: new Date().toISOString() };
   renderViewer(false);
   const r = await api('PATCH', `/api/batches/${bid()}/items/${it.id}`, { manual: { [k]: val } }).catch((e) => toast(e.message, true));
-  // 以服务端返回的「我的标注 + 汇总」为准
-  if (r?.manuals) it.manuals = r.manuals;
-  if (r?.manual) it.manual = r.manual;
+  // 以服务端返回的「我的标注 + 汇总」为准；轮询可能已把条目换成新对象，按 id 取最新的再写
+  const cur = S.cur?.items.find((x) => x.id === it.id) || it;
+  if (r?.manuals) cur.manuals = r.manuals;
+  if (r?.manual) cur.manual = r.manual;
+  if (S.viewer.open && curItem()?.id === it.id) renderViewer(false);
 }
 // 评估进行中显示已等待时长；完成后显示耗时（模型要读图并写较长的理由，单条通常 30–90 秒）
 const waitText = (e) => e.status === 'queued' ? '评估排队中…' : `评估中… 已 ${e.startedAt ? Math.max(0, Math.round((Date.now() - new Date(e.startedAt)) / 1000)) : '?'} 秒（读图并写理由，通常 30–90 秒）`;
@@ -1406,13 +1408,16 @@ function renderViewer(force) {
   $('vside').querySelectorAll('[data-qu]').forEach((b) => (b.onclick = () => setManual('quScore', Number(b.dataset.qu))));
   $('vside').querySelectorAll('[data-rating]').forEach((b) => (b.onclick = () => setManual('rating', b.dataset.rating)));
   $('vNote').onblur = (e) => {
-    if (e.target.value === (myMark(it).note || '')) return;
+    // 打字时侧栏不重绘，这期间轮询可能已把条目换成新对象：按 id 取最新的，别写到旧对象上
+    const cur = S.cur?.items.find((x) => x.id === it.id) || it;
+    if (e.target.value === (myMark(cur).note || '')) return;
     // 和打分一样先写进「我的标注」，否则紧接着点分数重绘时备注框会被旧值清空
-    it.manuals ??= {};
-    it.manuals[myName()] = { ...(it.manuals[myName()] || {}), note: e.target.value, at: new Date().toISOString() };
-    api('PATCH', `/api/batches/${bid()}/items/${it.id}`, { manual: { note: e.target.value } }).then((r) => {
-      if (r?.manuals) it.manuals = r.manuals;
-      if (r?.manual) it.manual = r.manual;
+    cur.manuals ??= {};
+    cur.manuals[myName()] = { ...(cur.manuals[myName()] || {}), note: e.target.value, at: new Date().toISOString() };
+    api('PATCH', `/api/batches/${bid()}/items/${cur.id}`, { manual: { note: e.target.value } }).then((r) => {
+      const now = S.cur?.items.find((x) => x.id === cur.id) || cur;
+      if (r?.manuals) now.manuals = r.manuals;
+      if (r?.manual) now.manual = r.manual;
       toast('备注已保存');
     }, (err) => toast(err.message, true));
   };
