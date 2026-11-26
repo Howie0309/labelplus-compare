@@ -1365,7 +1365,7 @@ function renderViewer(force) {
     <h3 style="margin:8px 0 4px">${it.id}. ${esc(it.query)}</h3>
     <div class="row hint"><span class="badge ${it.status}">${ST[it.status]}</span>
       ${it.shotAt ? `截于 ${new Date(it.shotAt).toLocaleString('zh-CN')}` : ''}
-      <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a></div>
+      <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/[?#].*$/, '').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a></div>
     ${it.error ? `<p class="${it.status === 'failed' ? 'err' : 'warn'} hint">${esc(it.error)}</p>` : ''}
     <div class="vacts">
       <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button>

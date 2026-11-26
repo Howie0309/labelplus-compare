@@ -8,6 +8,10 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import * as fake from './fake-labelplus.mjs';
+import { chatLink } from '../lib/labelplus.mjs';
+
+// 建批次链接里的 ?qid= 只属于那一条对话，拼到别的 chat_id 上会打不开
+assert.equal(chatLink({ link: 'https://x/labelplus/task/chat/query/1/9/0/132?qid=5#a', evaluationId: 9 }, 2), 'http://x/labelplus/task/chat/query/2/9/0/132');
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const lp = await fake.start();
