@@ -437,7 +437,7 @@ const routes = [
     const src = parseSource(body);
     const { chatId, evaluationId } = src;
     const turnsOnly = body.targets != null && body.turnsOnly === true;
-    const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId, { turnsOnly });
+    const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId, { turnsOnly, preview: body.targets != null });
     let preview;
     if (body.targets != null) {
       preview = [];
@@ -447,7 +447,7 @@ const routes = [
         const [query, url, requestedTurn, ...extra] = raw.split('\t').map(x => x.trim());
         const link = lp.parseLink(url);
         if (!query || !link || extra.length || link.evaluationId !== evaluationId) throw new Error(`第 ${idx + 1} 行：请填写同一评估任务的 query 和 URL`);
-        if (!chats.has(link.chatId)) chats.set(link.chatId, await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId, { turnsOnly: true }));
+        if (!chats.has(link.chatId)) chats.set(link.chatId, await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId, { turnsOnly: true, preview: true }));
         const data = chats.get(link.chatId);
         const qid = new URL(url, 'http://label.invalid').searchParams.get('qid');
         const options = data.turns.map((text, i) => ({ text, turn: i + 1, prev: data.turns[i - 1] || '', id: data.queryIds[i] }));
@@ -475,7 +475,8 @@ const routes = [
     const targeted = body.mode === 'targets';
     // fromFirst：不从链接这一条，而是从评估的第 1 条开始（与 labelplus 里看到的顺序一致）
     const chatId = !targeted && body.fromFirst ? await lp.firstChat(loadConfig().cookie, src.chatId, evaluationId) : src.chatId;
-    const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId); // 顺便校验 Cookie
+    const cookie = loadConfig().cookie;
+    const info = await lp.chatInfo(cookie, chatId, evaluationId, { reusePreview: targeted });
     const all = info.pages.map((p) => ({ id: p.envId, name: p.envName }));
     // 环境顺序即对比顺序：第一个是 A（通常为基线），第二个是 B
     const order = (Array.isArray(body.envIds) ? body.envIds.map(Number) : []).filter((id) => all.some((e) => e.id === id));
@@ -485,6 +486,11 @@ const routes = [
     if (targeted) {
       const rows = Array.isArray(body.rows) ? body.rows.map(r => [String(r.query ?? '').trim(), r.url, r.turn]) :
         String(body.targets || '').trim().split(/\r?\n/).map(line => line.split('\t').map(s => s.trim()));
+      const infos = new Map([[chatId, info]]);
+      const ids = [...new Set(rows.map(([, url]) => lp.parseLink(url)).filter(l => l?.evaluationId === evaluationId && l.chatId !== chatId).map(l => l.chatId))];
+      for (let i = 0; i < ids.length; i += 4) {
+        await Promise.all(ids.slice(i, i + 4).map(async id => infos.set(id, await lp.chatInfo(cookie, id, evaluationId, { reusePreview: true }))));
+      }
       for (const [idx, [q, url, turn, ...extra]] of rows.entries()) {
         if (!q && !url) continue;
         const link = lp.parseLink(url);
@@ -492,7 +498,7 @@ const routes = [
         if (!q || !link || extra.length) throw error('需要 query、URL 两列，可选第三列为原始轮次');
         if (link.evaluationId !== evaluationId) throw error('不同评估任务请分批导入');
         if (!selected.has(link.chatId)) {
-          const data = link.chatId === chatId ? info : await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId);
+          const data = infos.get(link.chatId);
           if (envs.some(e => !data.pages.some(p => p.envId === e.id))) throw error('对话缺少所选环境');
           selected.set(link.chatId, { data, rounds: new Set() });
         }

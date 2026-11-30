@@ -606,7 +606,7 @@ function renderParsed() {
     <label class="f" for="nName">批次名称（可选）</label>
     <input id="nName" type="text" placeholder="例如 genui 联调 vs 线上 · 11月第3周" />
     <div class="row" style="margin-top:14px"><button id="nGo" class="pri" type="button" ${on.length ? '' : 'disabled'}>创建并开始截图</button>
-      <span class="hint">${on.length > 1 ? `将对比 ${on.map((id, i) => `${L[i]}=${esc(name(id))}`).join('，')}` : on.length ? '单环境：模型评估按单图打分' : '至少选一个环境'}</span></div>`;
+      <span id="nCreateStatus" role="status" class="hint">${on.length > 1 ? `将对比 ${on.map((id, i) => `${L[i]}=${esc(name(id))}`).join('，')}` : on.length ? '单环境：模型评估按单图打分' : '至少选一个环境'}</span></div>`;
   $('nInfo').querySelectorAll('input[name=nFrom]').forEach((r) => (r.onchange = () => {
     p.fromFirst = r.value === 'first';
     renderParsed();
@@ -629,7 +629,17 @@ function renderParsed() {
     updateReady();
   });
   updateReady();
-  $('nGo').onclick = () => act(async () => {
+  $('nGo').onclick = async () => {
+    if (p.creating) return;
+    p.creating = true;
+    const button = $('nGo'), status = $('nCreateStatus');
+    const controls = [...button.closest('.card').querySelectorAll('button,input,select,textarea')].filter(el => !el.disabled);
+    controls.forEach(el => { el.disabled = true; });
+    button.textContent = '正在创建…';
+    status.className = 'hint';
+    status.textContent = '正在校验所选环境，完成后自动进入批次。';
+    let created;
+    try {
     const scope = document.querySelector('input[name=nScope]:checked').value;
     const limit = scope === 'n' ? Number($('nN').value) || 1 : Number(scope);
     const rows = p.preview?.filter(r => (r.turn || r.choice) > 0).map(r => {
@@ -637,10 +647,22 @@ function renderParsed() {
       return { query: option.text, url: r.url, turn: option.turn, id: option.id };
     });
     const b = await api('POST', '/api/batches', { link: p.link, ...(rows ? { mode: 'targets', rows } : {}), name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
+    created = b.id;
     S.parsed = null;
     await openBatch(b.id);
-    return b;
-  }, '已创建，开始拉取并截图');
+    await refresh();
+    } catch (e) {
+      status.className = 'err';
+      status.textContent = created ? `批次 ${created} 已创建，请从列表打开。` : `创建未完成：${e.message}`;
+      toast(status.textContent, true);
+      if (e.cookie) openCookie(e.message);
+    } finally {
+      p.creating = false;
+      controls.forEach(el => { el.disabled = false; });
+      button.disabled = !!created;
+      button.textContent = created ? '已创建' : '创建并开始截图';
+    }
+  };
 }
 // ---------- 数据刷新 ----------
 async function refresh() {

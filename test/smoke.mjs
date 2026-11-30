@@ -91,7 +91,9 @@ try {
   await call('POST', '/api/batches', { mode: 'targets', link: targetLink, rows: [{ ...pick, id: '1020' }] }, 400);
   const target = { link: targetLink, mode: 'targets', fromFirst: true, targets: `那价格呢\t${targetLink}` };
   await call('POST', '/api/batches', { ...target, targets: `不匹配\t${lp.link}` }, 400);
+  const createReads = { ...lp.reads };
   const sample = await json('POST', '/api/batches', { ...target, rows: [pick, pick] });
+  assert.deepEqual([lp.reads.base - createReads.base, lp.reads.env - createReads.env], [0, 1]);
   const sampled = await until(async () => {
     const x = await json('GET', `/api/batches/${sample.id}`);
     return x.items[0]?.status === 'done' && x;
