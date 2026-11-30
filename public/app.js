@@ -1,7 +1,7 @@
 // 前端：批次管理、条目网格（每轮一张卡，各环境缩略图并排）、对比查看与人工标注、单条/批量模型评估、整体分析、导出
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const ST = { pending: '未开始', queued: '排队中', shooting: '截图中', done: '成功', failed: '失败' };
+const ST = { pending: '未开始', queued: '排队中', shooting: '截图中', done: '成功', failed: '失败', unavailable: '无可截图环境' };
 const EV = { queued: '评估排队', running: '评估中', done: '已评估', failed: '评估失败' };
 const RT = { good: '好', ok: '中', bad: '差' };
 const ENUM = { running: '拉取中', paused: '已暂停拉取', done: '已拉完', failed: '拉取失败' };
@@ -629,7 +629,7 @@ function renderParsed() {
     updateReady();
   });
   updateReady();
-  const create = async (skip = new Set()) => {
+  const create = async () => {
     if (p.creating) return;
     p.creating = true;
     const button = $('nGo'), status = $('nCreateStatus');
@@ -642,7 +642,7 @@ function renderParsed() {
     try {
     const scope = document.querySelector('input[name=nScope]:checked').value;
     const limit = scope === 'n' ? Number($('nN').value) || 1 : Number(scope);
-    const rows = p.preview?.filter(r => (r.turn || r.choice) > 0 && !skip.has(r.line)).map(r => {
+    const rows = p.preview?.filter(r => (r.turn || r.choice) > 0).map(r => {
       const option = r.candidates.find(o => o.turn === (r.turn || r.choice));
       return { line: r.line, sourceQuery: r.query, query: option.text, url: r.url, turn: option.turn, id: option.id };
     });
@@ -654,24 +654,7 @@ function renderParsed() {
     } catch (e) {
       status.className = 'err';
       status.textContent = created ? `批次 ${created} 已创建，请从列表打开。` : `创建未完成：${e.message}`;
-      if (e.missingRows?.length) {
-        const excluded = new Set([...skip, ...e.missingRows.map(r => r.line)]);
-        const remaining = p.preview.filter(r => (r.turn || r.choice) > 0 && !excluded.has(r.line)).length;
-        const list = document.createElement('ul');
-        for (const r of e.missingRows) {
-          const li = document.createElement('li');
-          li.textContent = `原文第 ${r.line} 行 · ${r.query} · 缺少：${r.missing.join('、')}`;
-          list.append(li);
-        }
-        status.append(list);
-        if (remaining) {
-          const retry = document.createElement('button');
-          retry.type = 'button';
-          retry.textContent = `跳过这些行并继续（剩余 ${remaining} 行）`;
-          retry.onclick = () => create(excluded);
-          status.append(retry);
-        } else status.append('所有选中行都缺环境，请调整环境或清单。');
-      } else toast(status.textContent, true);
+      toast(status.textContent, true);
       if (e.cookie) openCookie(e.message);
     } finally {
       p.creating = false;
@@ -1367,7 +1350,7 @@ function renderStage(force) {
   const cols = mode === 'compare'
     ? [`<div class="col"><img data-w="1" src="${it.compareImage}" alt="左右拼图" /></div>`]
     : S.cur.envs.map((e, k) => `<div class="col"><div class="hd">${S.cur.envs.length > 1 ? `${L[k]} · ` : ''}${esc(e.name)}</div>${it.images[e.id]
-        ? `<img src="${it.images[e.id]}" alt="${esc(e.name)} 的回答截图" />` : `<div class="none">${it.status === 'done' ? '这个环境没有这一轮' : ST[it.status]}</div>`}</div>`);
+        ? `<img src="${it.images[e.id]}" alt="${esc(e.name)} 的回答截图" />` : `<div class="none">${it.missingEnvIds?.includes(e.id) ? `缺少环境：${esc(e.name)}` : it.status === 'done' ? '这个环境没有这一轮' : ST[it.status]}</div>`}</div>`);
   $('vstage').innerHTML = cols.join('');
   $('vstage').querySelectorAll('img').forEach((img) => (img.onload = applyZoom));
   applyZoom();
@@ -1493,7 +1476,7 @@ function renderViewer(force) {
       <a href="${esc(S.cur.source.link.replace(/^https:\/\//i, 'http://').replace(/[?#].*$/, '').replace(/\/query\/\d+\/\d+/, `/query/${it.chatId}/${S.cur.source.evaluationId}`))}" target="_blank" rel="noopener">打开 labelplus</a></div>
     ${it.error ? `<p class="${it.status === 'failed' ? 'err' : 'warn'} hint">${esc(it.error)}</p>` : ''}
     <div class="vacts">
-      <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button>
+      <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' && envs.every(e => it.images[e.id]) ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button>
       <button type="button" id="vShoot" class="owner-only" title="整段对话重截，会清空该对话各轮的评估与人工标注">重截这段对话</button>
       ${it.compareImage ? `<button type="button" id="vDown">下载拼图</button><button type="button" id="vCopy">复制拼图</button>` : ''}</div>
 

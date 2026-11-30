@@ -491,7 +491,6 @@ const routes = [
       for (let i = 0; i < ids.length; i += 4) {
         await Promise.all(ids.slice(i, i + 4).map(async id => infos.set(id, await lp.chatInfo(cookie, id, evaluationId, { reusePreview: true }))));
       }
-      const missingRows = [];
       for (const [idx, [q, url, turn, ...extra]] of rows.entries()) {
         if (!q && !url) continue;
         const link = lp.parseLink(url);
@@ -502,14 +501,9 @@ const routes = [
         if (link.evaluationId !== evaluationId) throw error('不同评估任务请分批导入');
         if (!selected.has(link.chatId)) {
           const data = infos.get(link.chatId);
-          selected.set(link.chatId, { data, rounds: new Set() });
+          selected.set(link.chatId, { data, rounds: new Set(), lines: new Map() });
         }
-        const { data, rounds } = selected.get(link.chatId);
-        const missing = envs.filter(e => !data.pages.some(p => p.envId === e.id));
-        if (missing.length) {
-          missingRows.push({ line, query: String(row?.sourceQuery || q), missing: missing.map(e => e.name) });
-          continue;
-        }
+        const { data, rounds, lines } = selected.get(link.chatId);
         const hits = data.turns.flatMap((text, i) => text.trim() === q ? [i + 1] : []);
         if (!hits.length) throw error('该对话中没有完全匹配的 query');
         if (!turn && hits.length > 1) throw error(`匹配到第 ${hits.join('、')} 轮，请在第三列指定轮次`);
@@ -517,8 +511,9 @@ const routes = [
         if (!hits.includes(chosen)) throw error('指定轮次与 query 不一致');
         if (body.rows?.[idx]?.id && body.rows[idx].id !== data.queryIds[chosen - 1]) throw error('轮次数据已变化，请重新解析');
         rounds.add(chosen);
+        if (!lines.has(chosen)) lines.set(chosen, []);
+        lines.get(chosen).push(line);
       }
-      if (missingRows.length) throw Object.assign(new Error(`${missingRows.length} 行缺少所选环境，尚未创建批次`), { missingRows });
       if (!selected.size) throw new Error('请粘贴要截图的 query 和 URL');
     }
     const limit = Math.max(0, Math.round(Number(body.limit) || 0));
@@ -531,8 +526,16 @@ const routes = [
     });
     if (targeted) {
       b.source.mode = 'targets';
-      for (const { data, rounds } of selected.values()) {
-        store.addChat(b, { ...data, pages: envs.map(e => data.pages.find(p => e.id === p.envId)) }, rounds);
+      for (const { data, rounds, lines } of selected.values()) {
+        const pages = envs.map(e => data.pages.find(p => e.id === p.envId)).filter(Boolean);
+        const chat = store.addChat(b, { ...data, pages }, rounds);
+        const missing = envs.filter(e => !pages.some(p => p.envId === e.id)).map(e => e.id);
+        if (!pages.length) chat.status = 'unavailable';
+        for (const it of store.chatItems(b, data.chatId)) {
+          it.sourceLines = lines.get(it.turn);
+          it.missingEnvIds = missing;
+          if (!pages.length) Object.assign(it, { status: 'unavailable', error: '无可截图环境' });
+        }
       }
       Object.assign(b.enum, { status: 'done', next: null, count: selected.size, total: selected.size, remaining: 0 });
       store.save(b);
@@ -630,7 +633,7 @@ const routes = [
     const b = mustBatch(id);
     const limit = Math.max(0, Math.round(Number(query.get('limit')) || 0));
     const chats = b.chats
-      .filter((c) => c.status !== 'done')
+      .filter((c) => c.status !== 'done' && c.status !== 'unavailable')
       .slice(0, limit || undefined)
       .map((c) => {
         const items = store.chatItems(b, c.chatId);
@@ -644,6 +647,7 @@ const routes = [
           // 每轮的问题：拼对比图时标题要用到，不然 worker 拼出来的图和服务器截图不一致
           queries: items.map((it) => it.query),
           turnNumbers: items.map(it => it.turn),
+          completeEnvs: c.pages.length === b.envs.length,
           pages: (c.pages || []).map((p) => ({ envId: p.envId, envName: p.envName, pageKey: p.pageKey, state: p.state })),
         };
       });

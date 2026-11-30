@@ -89,12 +89,23 @@ try {
   assert.equal(preview[1].candidates[1].prev, 'iPhone 17 和 16 有什么区别');
   const pick = { query: '那价格呢', url: targetLink, turn: 2, id: '1021' };
   const gapRows = [297, 653].map(line => ({ query: '今天天气怎么样', turn: 1, url: lp.link.replace('/101/', '/103/'), line }));
-  const batchCount = (await json('GET', '/api/batches')).length;
-  for (const rows of [[pick, ...gapRows], gapRows]) {
-    const res = await json('POST', '/api/batches', { mode: 'targets', link: targetLink, envIds: [11, 22], rows }, 400);
-    assert.deepEqual(res.missingRows, gapRows.map(r => ({ line: r.line, query: r.query, missing: ['策略-genui-联调'] })));
-    assert.equal((await json('GET', '/api/batches')).length, batchCount);
-  }
+  const gap = await json('POST', '/api/batches', { mode: 'targets', link: targetLink, envIds: [22, 11], rows: gapRows });
+  const gapPath = `/api/batches/${gap.id}`;
+  const onlyB = await until(async () => {
+    const [it] = (await json('GET', gapPath)).items;
+    return it.status === 'done' && it;
+  }, 90000, '缺 A 时只截 B');
+  assert.deepEqual(onlyB.sourceLines, [297, 653]);
+  assert.deepEqual(Object.keys(onlyB.images), ['11']);
+  assert.equal((await json('POST', `${gapPath}/eval`, { ids: [onlyB.id] })).queued, 0);
+  assert.equal((await json('POST', `${gapPath}/eval`, { ids: [onlyB.id], envId: 11 })).queued, 1);
+  const gapBook = new ExcelJS.Workbook();
+  await gapBook.xlsx.load(await (await call('GET', `${gapPath}/export?fields=img`)).arrayBuffer());
+  const sheet = gapBook.worksheets[0];
+  assert.deepEqual(sheet.getImages().map(im => im.range.tl.nativeCol + 1), [sheet.getRow(1).values.indexOf('截图_线上')]);
+  const noEnv = await json('POST', '/api/batches', { mode: 'targets', link: targetLink, envIds: [22], rows: gapRows });
+  const [blank] = (await json('GET', `/api/batches/${noEnv.id}`)).items;
+  assert.deepEqual([blank.status, blank.error, blank.sourceLines], ['unavailable', '无可截图环境', [297, 653]]);
   await call('POST', '/api/batches', { mode: 'targets', link: targetLink, rows: [{ ...pick, id: '1020' }] }, 400);
   const target = { link: targetLink, mode: 'targets', fromFirst: true, targets: `那价格呢\t${targetLink}` };
   await call('POST', '/api/batches', { ...target, targets: `不匹配\t${lp.link}` }, 400);

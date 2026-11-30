@@ -98,7 +98,7 @@ async function shoot(ctx, chat, meta) {
         (shots[turn] ??= {})[p.envId] = file;
       }
     }
-    if (chat.pages.length > 1) await capture.composeAll(page, fakeBatch, fakeChat, fakeItems, shots);
+    if (chat.pages.length > 1 && chat.completeEnvs !== false) await capture.composeAll(page, fakeBatch, fakeChat, fakeItems, shots);
   } finally {
     await page.close().catch(() => {});
   }
