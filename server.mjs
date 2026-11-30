@@ -437,7 +437,30 @@ const routes = [
     const src = parseSource(body);
     const { chatId, evaluationId } = src;
     const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId);
+    let preview;
+    if (body.targets != null) {
+      preview = [];
+      const chats = new Map([[chatId, info]]);
+      for (const [idx, raw] of String(body.targets).split(/\r?\n/).entries()) {
+        if (!raw.trim()) continue;
+        const [query, url, requestedTurn, ...extra] = raw.split('\t').map(x => x.trim());
+        const link = lp.parseLink(url);
+        if (!query || !link || extra.length || link.evaluationId !== evaluationId) throw new Error(`第 ${idx + 1} 行：请填写同一评估任务的 query 和 URL`);
+        if (!chats.has(link.chatId)) chats.set(link.chatId, await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId));
+        const data = chats.get(link.chatId);
+        const qid = new URL(url, 'http://label.invalid').searchParams.get('qid');
+        const options = data.turns.map((text, i) => ({ text, turn: i + 1, prev: data.turns[i - 1] || '', id: data.queryIds[i] }));
+        const hits = options.filter(o => o.text.trim() === query);
+        const byId = qid ? options.filter(o => o.id === qid) : [];
+        const candidates = hits.length && (!byId.length || hits.some(o => byId.includes(o))) ? hits : options;
+        const match = requestedTurn ? hits.find(o => o.turn === Number(requestedTurn))
+          : qid && byId.length ? (byId.length === 1 && hits.includes(byId[0]) ? byId[0] : null)
+          : hits.length === 1 ? hits[0] : null;
+        preview.push({ line: idx + 1, query, url, turn: match?.turn || 0, candidates });
+      }
+    }
     return {
+      preview,
       chatId, evaluationId, device: src.device || 'mobile', pos: info.pos, total: info.total, turns: info.turns,
       envs: info.pages.map((p) => ({ id: p.envId, name: p.envName })),
       batches: store.all().filter((b) => b.source.evaluationId === evaluationId).map(brief),
@@ -459,10 +482,10 @@ const routes = [
     if (!envs.length) throw new Error('这条 chat 没有可截图的环境');
     const selected = new Map();
     if (targeted) {
-      const lines = String(body.targets || '').trim().split(/\r?\n/);
-      for (const [idx, line] of lines.entries()) {
-        if (!line.trim()) continue;
-        const [q, url, turn, ...extra] = line.split('\t').map(s => s.trim());
+      const rows = Array.isArray(body.rows) ? body.rows.map(r => [String(r.query ?? '').trim(), r.url, r.turn]) :
+        String(body.targets || '').trim().split(/\r?\n/).map(line => line.split('\t').map(s => s.trim()));
+      for (const [idx, [q, url, turn, ...extra]] of rows.entries()) {
+        if (!q && !url) continue;
         const link = lp.parseLink(url);
         const error = msg => new Error(`第 ${idx + 1} 行：${msg}`);
         if (!q || !link || extra.length) throw error('需要 query、URL 两列，可选第三列为原始轮次');
@@ -478,6 +501,7 @@ const routes = [
         if (!turn && hits.length > 1) throw error(`匹配到第 ${hits.join('、')} 轮，请在第三列指定轮次`);
         const chosen = turn ? Number(turn) : hits[0];
         if (!hits.includes(chosen)) throw error('指定轮次与 query 不一致');
+        if (body.rows?.[idx]?.id && body.rows[idx].id !== data.queryIds[chosen - 1]) throw error('轮次数据已变化，请重新解析');
         rounds.add(chosen);
       }
       if (!selected.size) throw new Error('请粘贴要截图的 query 和 URL');

@@ -471,7 +471,7 @@ function renderNew() {
   $('main').innerHTML = `<div class="card" style="max-width:820px">
     <h2>新建批次</h2>
     <select id="nMode" aria-label="抓取模式"><option value="chain">按链接顺序抓取</option><option value="targets">按 query + URL 清单抓取</option></select>
-    <div id="nTargetsBox" hidden><label class="f" for="nTargets">从 Excel 粘贴 query、URL 两列（不含表头；同句重复时第三列填轮次）</label>
+    <div id="nTargetsBox" hidden><label class="f" for="nTargets">从 Excel 粘贴 query、URL 两列（不含表头）</label>
       <textarea id="nTargets" rows="6"></textarea></div>
     <div id="nLinkBox">
     <label class="f" for="nLink">labelplus 评估页链接（从哪一条开始）</label>
@@ -501,7 +501,10 @@ async function parseLink() {
     const targets = $('nMode').value === 'targets' ? $('nTargets').value.trim() : null;
     const link = targets === null ? $('nLink').value.trim() : targets.split(/\r?\n/)[0].split('\t')[1]?.trim();
     if (!link) throw new Error('请粘贴 query 和 URL 两列，用 Tab 分隔');
-    S.parsed = { ...(await api('POST', '/api/parse', { link })), link, targets };
+    const result = await api('POST', '/api/parse', { link, targets });
+    if (!$('nMode') || ($('nMode').value === 'targets' ? $('nTargets').value.trim() !== targets : targets !== null || $('nLink').value.trim() !== link)) return;
+    if (targets && !result.preview) throw new Error('请先重启服务以启用清单预览');
+    S.parsed = { ...result, link, targets };
     S.parsed.order = S.parsed.envs.map((e) => e.id);
     S.parsed.on = new Set(S.parsed.order);
     localStorage.setItem('lpLink', link);
@@ -519,6 +522,11 @@ function renderParsed() {
   const on = p.order.filter((id) => p.on.has(id));
   const name = (id) => p.envs.find((e) => e.id === id)?.name || id;
   $('nInfo').innerHTML = `
+    ${p.preview ? `<p>自动匹配 ${p.preview.filter(r => r.turn).length} 行 · 需确认 ${p.preview.filter(r => !r.turn).length} 行</p>
+      <details><summary>已匹配的轮次</summary>${p.preview.filter(r => r.turn).map(r => `<p>${r.line}. ${esc(r.query)} → 第 ${r.turn} 轮</p>`).join('')}</details>
+      ${p.preview.filter(r => !r.turn).map(r => `<label class="f">第 ${r.line} 行：${esc(r.query)}
+        <select data-target="${r.line}"><option value="0">请选择轮次</option><option value="-1" ${r.choice === -1 ? 'selected' : ''}>跳过这一行</option>
+        ${r.candidates.map(o => `<option value="${o.turn}" ${r.choice === o.turn ? 'selected' : ''}>第 ${o.turn} 轮：${esc(o.text)}（${o.prev ? `上一轮：${esc(o.prev)}` : '首轮'}）</option>`).join('')}</select></label>`).join('')}` : ''}
     <p class="hint" style="margin:10px 0 0">evaluation <b>${p.evaluationId}</b> · 当前是第 ${p.pos} / ${p.total} 条 · 这段对话 ${p.turns.length} 轮：${esc(p.turns.map((t, i) => `${i + 1}. ${t}`).join('  '))}</p>
     ${p.batches.length ? `<p class="hint warn">这个评估已有批次：${p.batches.map((b) => `<a href="#" data-open-batch="${esc(b.id)}">${esc(b.name)}</a>`).join('、')}</p>` : ''}
     <label class="f">对比环境（按顺序标为 A、B；A 一般选基线，如「线上」）</label>
@@ -564,10 +572,22 @@ function renderParsed() {
     renderParsed();
   }));
   $('nInfo').querySelectorAll('[data-open-batch]').forEach((a) => (a.onclick = (e) => (e.preventDefault(), openBatch(a.dataset.openBatch))));
+  const updateReady = () => {
+    $('nGo').disabled = !on.length || (p.preview && (p.preview.some(r => !(r.turn || r.choice)) || !p.preview.some(r => (r.turn || r.choice) > 0)));
+  };
+  $('nInfo').querySelectorAll('[data-target]').forEach(sel => sel.onchange = () => {
+    p.preview.find(r => r.line === Number(sel.dataset.target)).choice = Number(sel.value);
+    updateReady();
+  });
+  updateReady();
   $('nGo').onclick = () => act(async () => {
     const scope = document.querySelector('input[name=nScope]:checked').value;
     const limit = scope === 'n' ? Number($('nN').value) || 1 : Number(scope);
-    const b = await api('POST', '/api/batches', { link: p.link, ...(p.targets ? { mode: 'targets', targets: p.targets } : {}), name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
+    const rows = p.preview?.filter(r => (r.turn || r.choice) > 0).map(r => {
+      const option = r.candidates.find(o => o.turn === (r.turn || r.choice));
+      return { query: option.text, url: r.url, turn: option.turn, id: option.id };
+    });
+    const b = await api('POST', '/api/batches', { link: p.link, ...(rows ? { mode: 'targets', rows } : {}), name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
     S.parsed = null;
     await openBatch(b.id);
     return b;

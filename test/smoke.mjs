@@ -77,9 +77,14 @@ try {
   assert.equal(parsed.device, 'mobile'); // 默认按手机（WISE）截
   assert.deepEqual(parsed.envs.map((e) => e.id), [11, 22]);
   const targetLink = lp.link.replace('/101/', '/102/');
+  const preview = (await json('POST', '/api/parse', { link: targetLink, targets: `那价格呢\t${targetLink}?qid=1021\n错字\t${targetLink}\n那价格呢\t${targetLink}?qid=1020` })).preview;
+  assert.deepEqual(preview.map(r => r.turn), [2, 0, 0]);
+  assert.equal(preview[1].candidates[1].prev, 'iPhone 17 和 16 有什么区别');
+  const pick = { query: '那价格呢', url: targetLink, turn: 2, id: '1021' };
+  await call('POST', '/api/batches', { mode: 'targets', link: targetLink, rows: [{ ...pick, id: '1020' }] }, 400);
   const target = { link: targetLink, mode: 'targets', fromFirst: true, targets: `那价格呢\t${targetLink}` };
   await call('POST', '/api/batches', { ...target, targets: `不匹配\t${lp.link}` }, 400);
-  const sample = await json('POST', '/api/batches', { ...target, targets: `${target.targets}\n${target.targets}` });
+  const sample = await json('POST', '/api/batches', { ...target, rows: [pick, pick] });
   const sampled = await until(async () => {
     const x = await json('GET', `/api/batches/${sample.id}`);
     return x.items[0]?.status === 'done' && x;
