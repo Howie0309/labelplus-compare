@@ -88,6 +88,13 @@ try {
   assert.deepEqual(preview.map(r => r.turn), [2, 0, 0]);
   assert.equal(preview[1].candidates[1].prev, 'iPhone 17 和 16 有什么区别');
   const pick = { query: '那价格呢', url: targetLink, turn: 2, id: '1021' };
+  const gapRows = [297, 653].map(line => ({ query: '今天天气怎么样', turn: 1, url: lp.link.replace('/101/', '/103/'), line }));
+  const batchCount = (await json('GET', '/api/batches')).length;
+  for (const rows of [[pick, ...gapRows], gapRows]) {
+    const res = await json('POST', '/api/batches', { mode: 'targets', link: targetLink, envIds: [11, 22], rows }, 400);
+    assert.deepEqual(res.missingRows, gapRows.map(r => ({ line: r.line, query: r.query, missing: ['策略-genui-联调'] })));
+    assert.equal((await json('GET', '/api/batches')).length, batchCount);
+  }
   await call('POST', '/api/batches', { mode: 'targets', link: targetLink, rows: [{ ...pick, id: '1020' }] }, 400);
   const target = { link: targetLink, mode: 'targets', fromFirst: true, targets: `那价格呢\t${targetLink}` };
   await call('POST', '/api/batches', { ...target, targets: `不匹配\t${lp.link}` }, 400);

@@ -479,8 +479,8 @@ const routes = [
     const info = await lp.chatInfo(cookie, chatId, evaluationId, { reusePreview: targeted });
     const all = info.pages.map((p) => ({ id: p.envId, name: p.envName }));
     // 环境顺序即对比顺序：第一个是 A（通常为基线），第二个是 B
-    const order = (Array.isArray(body.envIds) ? body.envIds.map(Number) : []).filter((id) => all.some((e) => e.id === id));
-    const envs = order.length ? order.map((id) => all.find((e) => e.id === id)) : all;
+    const order = (Array.isArray(body.envIds) ? body.envIds.map(Number) : []).filter((id) => targeted || all.some((e) => e.id === id));
+    const envs = order.length ? order.map((id) => all.find((e) => e.id === id) || { id, name: String(body.envNames?.[id] || `环境 ${id}`) }) : all;
     if (!envs.length) throw new Error('这条 chat 没有可截图的环境');
     const selected = new Map();
     if (targeted) {
@@ -491,18 +491,25 @@ const routes = [
       for (let i = 0; i < ids.length; i += 4) {
         await Promise.all(ids.slice(i, i + 4).map(async id => infos.set(id, await lp.chatInfo(cookie, id, evaluationId, { reusePreview: true }))));
       }
+      const missingRows = [];
       for (const [idx, [q, url, turn, ...extra]] of rows.entries()) {
         if (!q && !url) continue;
         const link = lp.parseLink(url);
-        const error = msg => new Error(`第 ${idx + 1} 行：${msg}`);
+        const row = body.rows?.[idx];
+        const line = Number.isSafeInteger(row?.line) && row.line > 0 ? row.line : idx + 1;
+        const error = msg => new Error(`第 ${line} 行：${msg}`);
         if (!q || !link || extra.length) throw error('需要 query、URL 两列，可选第三列为原始轮次');
         if (link.evaluationId !== evaluationId) throw error('不同评估任务请分批导入');
         if (!selected.has(link.chatId)) {
           const data = infos.get(link.chatId);
-          if (envs.some(e => !data.pages.some(p => p.envId === e.id))) throw error('对话缺少所选环境');
           selected.set(link.chatId, { data, rounds: new Set() });
         }
         const { data, rounds } = selected.get(link.chatId);
+        const missing = envs.filter(e => !data.pages.some(p => p.envId === e.id));
+        if (missing.length) {
+          missingRows.push({ line, query: String(row?.sourceQuery || q), missing: missing.map(e => e.name) });
+          continue;
+        }
         const hits = data.turns.flatMap((text, i) => text.trim() === q ? [i + 1] : []);
         if (!hits.length) throw error('该对话中没有完全匹配的 query');
         if (!turn && hits.length > 1) throw error(`匹配到第 ${hits.join('、')} 轮，请在第三列指定轮次`);
@@ -511,6 +518,7 @@ const routes = [
         if (body.rows?.[idx]?.id && body.rows[idx].id !== data.queryIds[chosen - 1]) throw error('轮次数据已变化，请重新解析');
         rounds.add(chosen);
       }
+      if (missingRows.length) throw Object.assign(new Error(`${missingRows.length} 行缺少所选环境，尚未创建批次`), { missingRows });
       if (!selected.size) throw new Error('请粘贴要截图的 query 和 URL');
     }
     const limit = Math.max(0, Math.round(Number(body.limit) || 0));
@@ -985,7 +993,7 @@ const handler = (forcedRole) => async (req, res) => {
     }
     send(res, 404, { error: 'not found' });
   } catch (e) {
-    send(res, [403, 404].includes(e.code) ? e.code : 400, { error: e.message, cookie: e instanceof lp.CookieError || undefined });
+    send(res, [403, 404].includes(e.code) ? e.code : 400, { error: e.message, missingRows: e.missingRows, cookie: e instanceof lp.CookieError || undefined });
   }
 };
 

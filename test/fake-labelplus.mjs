@@ -71,7 +71,7 @@ export function start(port = 0) {
       reads.env++;
       const { query_id } = JSON.parse(body);
       const chat = Math.floor(query_id / 10);
-      return json({ data: ENVS.map((e) => ({ env_info: { env_id: e.id, env_name: e.name }, crawl_info: { crawl_status: 2 }, page_info: { page_key: `${chat}-${e.id}`, page_size: 1000 } })) });
+      return json({ data: ENVS.filter(e => chat !== 103 || e.id !== 22).map((e) => ({ env_info: { env_id: e.id, env_name: e.name }, crawl_info: { crawl_status: 2 }, page_info: { page_key: `${chat}-${e.id}`, page_size: 1000 } })) });
     }
     if (url.pathname === '/labelplusapi/task/pageKey') {
       const [chat, env] = url.searchParams.get('page_key').split('-').map(Number);

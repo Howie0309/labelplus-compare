@@ -41,7 +41,7 @@ async function api(method, url, body) {
   if (S.viewer.open) Object.assign(headers, { 'X-Viewing': String(S.viewer.id), 'X-Viewing-Batch': encodeURIComponent(S.cur?.id || '') });
   const res = await fetch(url, { method, headers, body: body && JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { cookie: !!data.cookie });
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { cookie: !!data.cookie, missingRows: data.missingRows });
   return data;
 }
 
@@ -541,14 +541,14 @@ async function parseLink() {
   const current = () => generation === parseGeneration && button === $('nParse');
   $('nInfo').innerHTML = '<p class="hint">解析中…</p>';
   try {
-    const targets = $('nMode').value === 'targets' ? $('nTargets').value.trim() : null;
-    const link = targets === null ? $('nLink').value.trim() : targets.split(/\r?\n/)[0].split('\t')[1]?.trim();
+    const targets = $('nMode').value === 'targets' ? $('nTargets').value : null;
+    const link = targets === null ? $('nLink').value.trim() : targets.split(/\r?\n/).find(s => s.trim())?.split('\t')[1]?.trim();
     if (!link) throw new Error('请粘贴 query 和 URL 两列，用 Tab 分隔');
     const result = targets ? await previewTargets(targets, current, (done, total) => {
       $('nInfo').textContent = `已解析 ${done}/${total} 段对话`;
     }) : await api('POST', '/api/parse', { link, targets });
     if (!current()) return;
-    if (!$('nMode') || ($('nMode').value === 'targets' ? $('nTargets').value.trim() !== targets : targets !== null || $('nLink').value.trim() !== link)) return;
+    if (!$('nMode') || ($('nMode').value === 'targets' ? $('nTargets').value !== targets : targets !== null || $('nLink').value.trim() !== link)) return;
     if (targets && !result.preview) throw new Error('请先重启服务以启用清单预览');
     S.parsed = { ...result, link, targets };
     S.parsed.order = S.parsed.envs.map((e) => e.id);
@@ -629,7 +629,7 @@ function renderParsed() {
     updateReady();
   });
   updateReady();
-  $('nGo').onclick = async () => {
+  const create = async (skip = new Set()) => {
     if (p.creating) return;
     p.creating = true;
     const button = $('nGo'), status = $('nCreateStatus');
@@ -642,11 +642,11 @@ function renderParsed() {
     try {
     const scope = document.querySelector('input[name=nScope]:checked').value;
     const limit = scope === 'n' ? Number($('nN').value) || 1 : Number(scope);
-    const rows = p.preview?.filter(r => (r.turn || r.choice) > 0).map(r => {
+    const rows = p.preview?.filter(r => (r.turn || r.choice) > 0 && !skip.has(r.line)).map(r => {
       const option = r.candidates.find(o => o.turn === (r.turn || r.choice));
-      return { query: option.text, url: r.url, turn: option.turn, id: option.id };
+      return { line: r.line, sourceQuery: r.query, query: option.text, url: r.url, turn: option.turn, id: option.id };
     });
-    const b = await api('POST', '/api/batches', { link: p.link, ...(rows ? { mode: 'targets', rows } : {}), name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
+    const b = await api('POST', '/api/batches', { link: p.link, ...(rows ? { mode: 'targets', rows, envNames: Object.fromEntries(on.map(id => [id, name(id)])) } : {}), name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
     created = b.id;
     S.parsed = null;
     await openBatch(b.id);
@@ -654,7 +654,24 @@ function renderParsed() {
     } catch (e) {
       status.className = 'err';
       status.textContent = created ? `批次 ${created} 已创建，请从列表打开。` : `创建未完成：${e.message}`;
-      toast(status.textContent, true);
+      if (e.missingRows?.length) {
+        const excluded = new Set([...skip, ...e.missingRows.map(r => r.line)]);
+        const remaining = p.preview.filter(r => (r.turn || r.choice) > 0 && !excluded.has(r.line)).length;
+        const list = document.createElement('ul');
+        for (const r of e.missingRows) {
+          const li = document.createElement('li');
+          li.textContent = `原文第 ${r.line} 行 · ${r.query} · 缺少：${r.missing.join('、')}`;
+          list.append(li);
+        }
+        status.append(list);
+        if (remaining) {
+          const retry = document.createElement('button');
+          retry.type = 'button';
+          retry.textContent = `跳过这些行并继续（剩余 ${remaining} 行）`;
+          retry.onclick = () => create(excluded);
+          status.append(retry);
+        } else status.append('所有选中行都缺环境，请调整环境或清单。');
+      } else toast(status.textContent, true);
       if (e.cookie) openCookie(e.message);
     } finally {
       p.creating = false;
@@ -663,6 +680,7 @@ function renderParsed() {
       button.textContent = created ? '已创建' : '创建并开始截图';
     }
   };
+  $('nGo').onclick = () => create();
 }
 // ---------- 数据刷新 ----------
 async function refresh() {
