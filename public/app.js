@@ -470,12 +470,24 @@ function renderNew() {
   }
   $('main').innerHTML = `<div class="card" style="max-width:820px">
     <h2>新建批次</h2>
+    <select id="nMode" aria-label="抓取模式"><option value="chain">按链接顺序抓取</option><option value="targets">按 query + URL 清单抓取</option></select>
+    <div id="nTargetsBox" hidden><label class="f" for="nTargets">从 Excel 粘贴 query、URL 两列（不含表头；同句重复时第三列填轮次）</label>
+      <textarea id="nTargets" rows="6"></textarea></div>
+    <div id="nLinkBox">
     <label class="f" for="nLink">labelplus 评估页链接（从哪一条开始）</label>
-    <div class="row"><input id="nLink" type="text" style="flex:1" placeholder="http://ab.baidu-int.com/labelplus/task/chat/query/947652422/1258076/0/132" value="${esc(localStorage.getItem('lpLink') || '')}" />
-      <button id="nParse" class="pri" type="button">解析</button></div>
+    <input id="nLink" type="text" placeholder="labelplus 评估页链接" value="${esc(localStorage.getItem('lpLink') || '')}" /></div>
+    <button id="nParse" class="pri" type="button">解析</button>
     <div id="nInfo"></div>
   </div>`;
   $('nParse').onclick = parseLink;
+  const invalidate = () => { S.parsed = null; $('nInfo').innerHTML = ''; };
+  $('nTargets').oninput = $('nLink').oninput = invalidate;
+  $('nMode').onchange = () => {
+    const targeted = $('nMode').value === 'targets';
+    $('nTargetsBox').hidden = !targeted;
+    $('nLinkBox').hidden = targeted;
+    invalidate();
+  };
   // 注意不能写成 onkeydown = e => cond && fn()：返回 false 会被当成 preventDefault，导致无法输入和粘贴
   $('nLink').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') parseLink();
@@ -486,8 +498,10 @@ function renderNew() {
 async function parseLink() {
   $('nInfo').innerHTML = '<p class="hint">解析中…</p>';
   try {
-    const link = $('nLink').value.trim();
-    S.parsed = { ...(await api('POST', '/api/parse', { link })), link };
+    const targets = $('nMode').value === 'targets' ? $('nTargets').value.trim() : null;
+    const link = targets === null ? $('nLink').value.trim() : targets.split(/\r?\n/)[0].split('\t')[1]?.trim();
+    if (!link) throw new Error('请粘贴 query 和 URL 两列，用 Tab 分隔');
+    S.parsed = { ...(await api('POST', '/api/parse', { link })), link, targets };
     S.parsed.order = S.parsed.envs.map((e) => e.id);
     S.parsed.on = new Set(S.parsed.order);
     localStorage.setItem('lpLink', link);
@@ -520,7 +534,7 @@ function renderParsed() {
       <label style="margin-left:16px"><input type="radio" name="nDev" value="mobile" ${p.device !== 'pc' ? 'checked' : ''} /> 手机（WISE 430）</label>
       <span class="hint" style="margin-left:8px">${p.device === 'pc' ? '链接末段 131，按 PC 截' : p.device === 'mobile' ? '链接末段 132，按手机截' : '链接里没有末段，默认按手机截'}</span>
     </fieldset>
-    <fieldset style="border:none;padding:0;margin:12px 0 0">
+    <div ${p.targets ? 'hidden' : ''}><fieldset style="border:none;padding:0;margin:12px 0 0">
       <legend class="hint">从哪一条开始</legend>
       <label><input type="radio" name="nFrom" value="first" ${p.fromFirst ? 'checked' : ''} /> 评估的第 1 条</label>
       <label style="margin-left:16px"><input type="radio" name="nFrom" value="link" ${p.fromFirst ? '' : 'checked'} /> 链接这一条（第 ${p.pos} 条）</label>
@@ -531,7 +545,7 @@ function renderParsed() {
       <label style="margin-left:16px"><input type="radio" name="nScope" value="n" /> 前 <input id="nN" type="number" min="1" value="${Math.min(100, remain)}" style="width:80px" /> 条</label>
       <label style="margin-left:16px"><input type="radio" name="nScope" value="0" /> ${p.fromFirst ? '全部' : '剩余全部'}（${remain} 条，3 并发约 ${Math.ceil((remain * 6) / 60)} 分钟）</label>
     </fieldset>
-    <label style="display:block;margin-top:10px"><input id="nTrim" type="checkbox" checked /> 只保留问题与答案正文（裁掉工具栏、推荐问题、评估角标）</label>
+    </div><label style="display:block;margin-top:10px"><input id="nTrim" type="checkbox" checked /> 只保留问题与答案正文（裁掉工具栏、推荐问题、评估角标）</label>
     <label class="f" for="nName">批次名称（可选）</label>
     <input id="nName" type="text" placeholder="例如 genui 联调 vs 线上 · 11月第3周" />
     <div class="row" style="margin-top:14px"><button id="nGo" class="pri" type="button" ${on.length ? '' : 'disabled'}>创建并开始截图</button>
@@ -553,7 +567,7 @@ function renderParsed() {
   $('nGo').onclick = () => act(async () => {
     const scope = document.querySelector('input[name=nScope]:checked').value;
     const limit = scope === 'n' ? Number($('nN').value) || 1 : Number(scope);
-    const b = await api('POST', '/api/batches', { link: p.link, name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
+    const b = await api('POST', '/api/batches', { link: p.link, ...(p.targets ? { mode: 'targets', targets: p.targets } : {}), name: $('nName').value, envIds: on, limit, trim: $('nTrim').checked, fromFirst: p.fromFirst, device: document.querySelector('input[name=nDev]:checked')?.value });
     S.parsed = null;
     await openBatch(b.id);
     return b;

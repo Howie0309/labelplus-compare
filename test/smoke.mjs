@@ -76,6 +76,18 @@ try {
   // 末段 131/132 不是设备类型：默认按手机（WISE），PC 需手动指定
   assert.equal(parsed.device, 'mobile'); // 默认按手机（WISE）截
   assert.deepEqual(parsed.envs.map((e) => e.id), [11, 22]);
+  const targetLink = lp.link.replace('/101/', '/102/');
+  const target = { link: targetLink, mode: 'targets', fromFirst: true, targets: `那价格呢\t${targetLink}` };
+  await call('POST', '/api/batches', { ...target, targets: `不匹配\t${lp.link}` }, 400);
+  const sample = await json('POST', '/api/batches', { ...target, targets: `${target.targets}\n${target.targets}` });
+  const sampled = await until(async () => {
+    const x = await json('GET', `/api/batches/${sample.id}`);
+    return x.items[0]?.status === 'done' && x;
+  }, 90000, '清单只截图第二轮');
+  assert.deepEqual(sampled.items.map(i => [i.turn, i.query, i.context]), [[2, '那价格呢', ['iPhone 17 和 16 有什么区别']]]);
+  assert.equal(sampled.counts.chats, 1);
+  assert.equal(Object.keys(sampled.items[0].images).length, 2);
+  assert.ok(!fs.readdirSync(path.join(batches, sample.id)).some(f => /_t1[_.]/.test(f)));
 
   // A=线上(11)，B=联调(22)；只取前 2 段对话（共 3 轮）
   batchId = (await json('POST', '/api/batches', { link: lp.link, envIds: [11, 22], limit: 2, trim: true })).id;

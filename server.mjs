@@ -448,14 +448,40 @@ const routes = [
   ['POST', '/api/batches', async ({ body }) => {
     const src = parseSource(body);
     const { evaluationId } = src;
+    const targeted = body.mode === 'targets';
     // fromFirst：不从链接这一条，而是从评估的第 1 条开始（与 labelplus 里看到的顺序一致）
-    const chatId = body.fromFirst ? await lp.firstChat(loadConfig().cookie, src.chatId, evaluationId) : src.chatId;
+    const chatId = !targeted && body.fromFirst ? await lp.firstChat(loadConfig().cookie, src.chatId, evaluationId) : src.chatId;
     const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId); // 顺便校验 Cookie
     const all = info.pages.map((p) => ({ id: p.envId, name: p.envName }));
     // 环境顺序即对比顺序：第一个是 A（通常为基线），第二个是 B
     const order = (Array.isArray(body.envIds) ? body.envIds.map(Number) : []).filter((id) => all.some((e) => e.id === id));
     const envs = order.length ? order.map((id) => all.find((e) => e.id === id)) : all;
     if (!envs.length) throw new Error('这条 chat 没有可截图的环境');
+    const selected = new Map();
+    if (targeted) {
+      const lines = String(body.targets || '').trim().split(/\r?\n/);
+      for (const [idx, line] of lines.entries()) {
+        if (!line.trim()) continue;
+        const [q, url, turn, ...extra] = line.split('\t').map(s => s.trim());
+        const link = lp.parseLink(url);
+        const error = msg => new Error(`第 ${idx + 1} 行：${msg}`);
+        if (!q || !link || extra.length) throw error('需要 query、URL 两列，可选第三列为原始轮次');
+        if (link.evaluationId !== evaluationId) throw error('不同评估任务请分批导入');
+        if (!selected.has(link.chatId)) {
+          const data = link.chatId === chatId ? info : await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId);
+          if (envs.some(e => !data.pages.some(p => p.envId === e.id))) throw error('对话缺少所选环境');
+          selected.set(link.chatId, { data, rounds: new Set() });
+        }
+        const { data, rounds } = selected.get(link.chatId);
+        const hits = data.turns.flatMap((text, i) => text.trim() === q ? [i + 1] : []);
+        if (!hits.length) throw error('该对话中没有完全匹配的 query');
+        if (!turn && hits.length > 1) throw error(`匹配到第 ${hits.join('、')} 轮，请在第三列指定轮次`);
+        const chosen = turn ? Number(turn) : hits[0];
+        if (!hits.includes(chosen)) throw error('指定轮次与 query 不一致');
+        rounds.add(chosen);
+      }
+      if (!selected.size) throw new Error('请粘贴要截图的 query 和 URL');
+    }
     const limit = Math.max(0, Math.round(Number(body.limit) || 0));
     const b = store.create({
       name: String(body.name || '').trim(),
@@ -464,6 +490,16 @@ const routes = [
       source: { link: String(body.link).trim().replace(/^https:\/\//i, 'http://'), evaluationId, startChatId: chatId, limit, envIds: envs.map((e) => e.id), trim: body.trim !== false, device: body.device === 'pc' || body.device === 'mobile' ? body.device : src.device || 'mobile' },
       envs,
     });
+    if (targeted) {
+      b.source.mode = 'targets';
+      for (const { data, rounds } of selected.values()) {
+        store.addChat(b, { ...data, pages: envs.map(e => data.pages.find(p => e.id === p.envId)) }, rounds);
+      }
+      Object.assign(b.enum, { status: 'done', next: null, count: selected.size, total: selected.size, remaining: 0 });
+      store.save(b);
+      capture.enqueue(b.id, [...selected.keys()]);
+      return brief(b);
+    }
     capture.startEnumerate(b.id);
     return brief(b);
   }],
@@ -487,6 +523,7 @@ const routes = [
   // 补充截图：给了链接就从那一条开始，否则接着上次的位置；more=0 取到最后。已截过的对话自动跳过
   ['POST', '/api/batches/:id/extend', async ({ id, body }) => {
     const b = mustBatch(id);
+    if (b.source.mode === 'targets') throw new Error('按清单截图的批次不支持顺序补拉，请新建清单批次');
     let chatId = null;
     if (String(body.link || '').trim()) {
       const l = parseSource(body);
@@ -567,6 +604,7 @@ const routes = [
           turns: items.length,
           // 每轮的问题：拼对比图时标题要用到，不然 worker 拼出来的图和服务器截图不一致
           queries: items.map((it) => it.query),
+          turnNumbers: items.map(it => it.turn),
           pages: (c.pages || []).map((p) => ({ envId: p.envId, envName: p.envName, pageKey: p.pageKey, state: p.state })),
         };
       });

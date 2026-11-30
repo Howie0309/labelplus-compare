@@ -79,7 +79,7 @@ async function shoot(ctx, chat, meta) {
   const fakeBatch = { id: `chat-${chat.chatId}`, source: { device: meta.device }, envs: chat.pages };
   const fakeChat = { chatId: chat.chatId, pages: chat.pages };
   // 拼图标题用真实问题，和服务器自己截的图保持一致
-  const fakeItems = (chat.queries || []).map((q, i) => ({ turn: i + 1, query: q }));
+  const fakeItems = (chat.queries || []).map((q, i) => ({ turn: chat.turnNumbers?.[i] ?? i + 1, query: q }));
 
   const page = await ctx.newPage();
   const shots = {}; // turn -> { envId: file }
@@ -91,10 +91,11 @@ async function shoot(ctx, chat, meta) {
       if (envErr) throw new Error(`${p.envName} 返回了错误页（环境异常，需要 labelplus 重新抓取这条）`);
       const rects = await page.evaluate(capture.RECT_JS, meta.trim !== false);
       if (!rects.length) throw new Error(`${p.envName} 页面里没找到对话内容（可能尚未抓取完成）`);
-      for (const [i, clip] of rects.entries()) {
-        const file = capture.shotName(chat.chatId, p.envId, i + 1);
+      for (const { turn, ...clip } of rects) {
+        if (chat.turnNumbers && !chat.turnNumbers.includes(turn)) continue;
+        const file = capture.shotName(chat.chatId, p.envId, turn);
         await page.screenshot({ path: path.join(dir, file), fullPage: true, clip });
-        (shots[i + 1] ??= {})[p.envId] = file;
+        (shots[turn] ??= {})[p.envId] = file;
       }
     }
     if (chat.pages.length > 1) await capture.composeAll(page, fakeBatch, fakeChat, fakeItems, shots);
