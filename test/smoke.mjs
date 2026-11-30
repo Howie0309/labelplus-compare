@@ -77,6 +77,13 @@ try {
   assert.equal(parsed.device, 'mobile'); // 默认按手机（WISE）截
   assert.deepEqual(parsed.envs.map((e) => e.id), [11, 22]);
   const targetLink = lp.link.replace('/101/', '/102/');
+  const beforeReads = { ...lp.reads };
+  const [, lite] = await Promise.all([
+    json('POST', '/api/parse', { link: lp.link, targets: `北京三日游攻略\t${lp.link}` }),
+    json('POST', '/api/parse', { link: targetLink, turnsOnly: true, targets: `那价格呢\t${targetLink}\n那价格呢\t${targetLink}` }),
+  ]);
+  assert.deepEqual(lite.preview.map(r => r.turn), [2, 2]);
+  assert.deepEqual([lp.reads.base - beforeReads.base, lp.reads.env - beforeReads.env], [2, 1]);
   const preview = (await json('POST', '/api/parse', { link: targetLink, targets: `那价格呢\t${targetLink}?qid=1021\n错字\t${targetLink}\n那价格呢\t${targetLink}?qid=1020` })).preview;
   assert.deepEqual(preview.map(r => r.turn), [2, 0, 0]);
   assert.equal(preview[1].candidates[1].prev, 'iPhone 17 和 16 有什么区别');

@@ -480,7 +480,7 @@ function renderNew() {
     <div id="nInfo"></div>
   </div>`;
   $('nParse').onclick = parseLink;
-  const invalidate = () => { S.parsed = null; $('nInfo').innerHTML = ''; };
+  const invalidate = () => { ++parseGeneration; S.parsed = null; $('nParse').disabled = false; $('nInfo').innerHTML = ''; };
   $('nTargets').oninput = $('nLink').oninput = invalidate;
   $('nMode').onchange = () => {
     const targeted = $('nMode').value === 'targets';
@@ -495,13 +495,59 @@ function renderNew() {
   if (S.parsed && S.parsed.link === $('nLink').value) renderParsed();
 }
 
+let parseGeneration = 0;
+async function previewTargets(targets, current, progress) {
+  const groups = new Map();
+  let evaluation;
+  for (const [i, raw] of targets.split(/\r?\n/).entries()) {
+    if (!raw.trim()) continue;
+    const [q, url, , ...extra] = raw.split('\t').map(x => x.trim());
+    const m = url?.match(/\/labelplus\/task\/(?:chat\/)?query\/(\d+)\/(\d+)/);
+    if (!q || !m || extra.length) throw new Error(`第 ${i + 1} 行：请填写 query 和 URL`);
+    evaluation ??= m[2];
+    if (evaluation !== m[2]) throw new Error(`第 ${i + 1} 行：不同评估任务请分批导入`);
+    if (!groups.has(m[1])) groups.set(m[1], { link: url, lines: [], numbers: [] });
+    const g = groups.get(m[1]);
+    g.lines.push(raw); g.numbers.push(i + 1);
+  }
+  const queue = [...groups.values()], preview = [];
+  let next = 0, done = 0, first, failed = false;
+  progress(0, queue.length);
+  async function worker() {
+    while (current() && !failed && next < queue.length) {
+      const index = next++, g = queue[index];
+      try {
+        const r = await api('POST', '/api/parse', { link: g.link, targets: g.lines.join('\n'), turnsOnly: index !== 0 });
+        if (!current() || failed) return;
+        if (!Array.isArray(r.preview)) throw new Error('请重启服务以启用清单预览');
+        if (!index) first = r;
+        for (const row of r.preview) preview.push({ ...row, line: g.numbers[row.line - 1] });
+        progress(++done, queue.length);
+      } catch (err) {
+        failed = true;
+        err.message = `清单第 ${g.numbers[0]} 行所在对话：${err.message}`;
+        throw err;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+  return { ...first, preview: preview.sort((a, b) => a.line - b.line) };
+}
 async function parseLink() {
+  const button = $('nParse');
+  if (button.disabled) return;
+  button.disabled = true;
+  const generation = ++parseGeneration;
+  const current = () => generation === parseGeneration && button === $('nParse');
   $('nInfo').innerHTML = '<p class="hint">解析中…</p>';
   try {
     const targets = $('nMode').value === 'targets' ? $('nTargets').value.trim() : null;
     const link = targets === null ? $('nLink').value.trim() : targets.split(/\r?\n/)[0].split('\t')[1]?.trim();
     if (!link) throw new Error('请粘贴 query 和 URL 两列，用 Tab 分隔');
-    const result = await api('POST', '/api/parse', { link, targets });
+    const result = targets ? await previewTargets(targets, current, (done, total) => {
+      $('nInfo').textContent = `已解析 ${done}/${total} 段对话`;
+    }) : await api('POST', '/api/parse', { link, targets });
+    if (!current()) return;
     if (!$('nMode') || ($('nMode').value === 'targets' ? $('nTargets').value.trim() !== targets : targets !== null || $('nLink').value.trim() !== link)) return;
     if (targets && !result.preview) throw new Error('请先重启服务以启用清单预览');
     S.parsed = { ...result, link, targets };
@@ -510,8 +556,11 @@ async function parseLink() {
     localStorage.setItem('lpLink', link);
     renderParsed();
   } catch (e) {
+    if (!current()) return;
     $('nInfo').innerHTML = `<p class="err">${esc(e.message)}</p>`;
     if (e.cookie) openCookie(e.message);
+  } finally {
+    if (current()) button.disabled = false;
   }
 }
 

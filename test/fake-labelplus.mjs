@@ -34,6 +34,7 @@ const SINGLE = { intent: '测试', summary: '还行', dimensions: [{ name: '需�
 
 export function start(port = 0) {
   let vlmCalls = 0;
+  const reads = { base: 0, env: 0 };
   const payloads = [];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -60,12 +61,14 @@ export function start(port = 0) {
       return res.writeHead(200, { 'Content-Type': 'text/html' }), res.end('<html>UUAP 登录</html>');
     }
     if (url.pathname === '/labelplusapi/query/base_info') {
+      reads.base++;
       const { query_id } = JSON.parse(body);
       const i = CHATS.findIndex((c) => c.id === query_id);
       if (i < 0) return res.writeHead(200, { 'Content-Type': 'text/plain' }), res.end('record not found'); // 真实接口对不存在的 chat 返回纯文本
       return json({ data: { cur_pos: i + 1, total: CHATS.length, next_chat_id: CHATS[i + 1]?.id || 0, pre_chat_id: CHATS[i - 1]?.id || 0, query_info: CHATS[i].turns.map((q, k) => ({ query_id: query_id * 10 + k, query: q })) } });
     }
     if (url.pathname === '/labelplusapi/query/env_info') {
+      reads.env++;
       const { query_id } = JSON.parse(body);
       const chat = Math.floor(query_id / 10);
       return json({ data: ENVS.map((e) => ({ env_info: { env_id: e.id, env_name: e.name }, crawl_info: { crawl_status: 2 }, page_info: { page_key: `${chat}-${e.id}`, page_size: 1000 } })) });
@@ -78,6 +81,6 @@ export function start(port = 0) {
     res.writeHead(404).end();
   });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({
-    server, port: server.address().port, link: `http://x/labelplus/task/chat/query/101/${EVAL}/0/132`, calls: () => vlmCalls, payloads,
+    server, port: server.address().port, link: `http://x/labelplus/task/chat/query/101/${EVAL}/0/132`, calls: () => vlmCalls, payloads, reads,
   })));
 }

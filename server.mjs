@@ -436,7 +436,8 @@ const routes = [
   ['POST', '/api/parse', async ({ body }) => {
     const src = parseSource(body);
     const { chatId, evaluationId } = src;
-    const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId);
+    const turnsOnly = body.targets != null && body.turnsOnly === true;
+    const info = await lp.chatInfo(loadConfig().cookie, chatId, evaluationId, { turnsOnly });
     let preview;
     if (body.targets != null) {
       preview = [];
@@ -446,7 +447,7 @@ const routes = [
         const [query, url, requestedTurn, ...extra] = raw.split('\t').map(x => x.trim());
         const link = lp.parseLink(url);
         if (!query || !link || extra.length || link.evaluationId !== evaluationId) throw new Error(`第 ${idx + 1} 行：请填写同一评估任务的 query 和 URL`);
-        if (!chats.has(link.chatId)) chats.set(link.chatId, await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId));
+        if (!chats.has(link.chatId)) chats.set(link.chatId, await lp.chatInfo(loadConfig().cookie, link.chatId, evaluationId, { turnsOnly: true }));
         const data = chats.get(link.chatId);
         const qid = new URL(url, 'http://label.invalid').searchParams.get('qid');
         const options = data.turns.map((text, i) => ({ text, turn: i + 1, prev: data.turns[i - 1] || '', id: data.queryIds[i] }));
@@ -463,7 +464,7 @@ const routes = [
       preview,
       chatId, evaluationId, device: src.device || 'mobile', pos: info.pos, total: info.total, turns: info.turns,
       envs: info.pages.map((p) => ({ id: p.envId, name: p.envName })),
-      batches: store.all().filter((b) => b.source.evaluationId === evaluationId).map(brief),
+      batches: turnsOnly ? [] : store.all().filter((b) => b.source.evaluationId === evaluationId).map(brief),
     };
   }],
 
