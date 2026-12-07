@@ -1428,6 +1428,8 @@ function renderViewer(force) {
   const wrapTop = $('vimgWrap')?.scrollTop || 0;
   renderStage(force);
   if (!force && document.activeElement?.id === 'vNote') return; // 正在写备注时不刷新，避免打断输入
+  // 同一条重绘时直接读取当前展开状态；切换/重新打开查看器则默认收起
+  const othersOpen = !force && $('vside').querySelector('[data-others-marks]')?.open;
   const list = visibleItems();
   const pos = list.findIndex((x) => x.id === it.id) + 1;
   const ev = it.eval;
@@ -1487,7 +1489,7 @@ function renderViewer(force) {
     <label class="f" for="vNote">备注</label>
     <textarea id="vNote" rows="3" ${S.canWrite ? '' : 'readonly placeholder="你不在可标注名单里，只能查看"'}>${esc(m.note || '')}</textarea>
     ${m.at ? `<p class="hint" style="margin:4px 0 0">我的标注${m.by && m.by !== S.me ? `（记在 ${esc(m.by)} 名下）` : ''} · ${new Date(m.at).toLocaleString('zh-CN')} 修改</p>` : ''}
-    ${othersMarks(it).length ? `<details style="margin-top:4px"><summary class="hint">其他人也标了（${othersMarks(it).length} 人）${diverge(it) ? ' · <span class="warn">有分歧</span>' : ''}</summary>
+    ${othersMarks(it).length ? `<details data-others-marks ${othersOpen ? 'open' : ''} style="margin-top:4px"><summary class="hint">其他人也标了（${othersMarks(it).length} 人）${diverge(it) ? ' · <span class="warn">有分歧</span>' : ''}</summary>
       <ul class="ctx">${othersMarks(it).map(([k, x]) => `<li><b>${esc(k)}</b>：${esc(markText(x))}</li>`).join('')}</ul></details>` : ''}
     ${(S.share.online || []).filter((p) => p.name !== S.me && p.batchId === S.cur.id && p.itemId === it.id).map((p) => `<p class="hint warn" style="margin:2px 0 0">${esc(p.name)} 也正在看这一条</p>`).join('')}
 
