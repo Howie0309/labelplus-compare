@@ -16,7 +16,7 @@ function page(env, chat) {
   const turns = chat.turns.map((q, i) => `
     <div class="chat-qa-container" style="padding:12px">
       <div class="q" style="font-weight:600">${q}</div>
-      <div class="answer-container"><div class="ai-entry-block" style="height:${300 + env.id * 10 + i * 80}px;background:${env.id === 11 ? '#fde68a' : '#bfdbfe'}">${env.name} 第 ${i + 1} 轮回答</div></div>
+      <div class="answer-container"><div class="ai-entry-block ai-markdown" data-show-log='{"component_name":"markdown"}' style="height:${300 + env.id * 10 + i * 80}px;background:${env.id === 11 ? '#fde68a' : '#bfdbfe'}"><div class="cosd-markdown"><div class="marklang"><p><strong>${env.name}</strong> 第 ${i + 1} 轮回答正文</p><ul><li>要点一</li><li>要点二</li></ul></div></div></div></div>
       <div class="toolbar" style="height:60px">工具栏 / 推荐问题</div>
     </div>`).join('');
   return `<!doctype html><html><body style="margin:0">

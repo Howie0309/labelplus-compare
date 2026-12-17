@@ -132,6 +132,10 @@ try {
   assert.deepEqual(second.context, ['iPhone 17 和 16 有什么区别']);
   assert.ok(second.images['11'] && second.images['22'] && second.compareImage);
   assert.equal((await call('GET', second.images['22'])).headers.get('content-type'), 'image/png');
+  // 截图时同步提取各环境的回答 markdown（正文转 markdown 文本）
+  assert.ok(second.markdown?.['11'] && second.markdown?.['22'], '截图时同步提取各环境 markdown');
+  assert.match(second.markdown['22'], /策略-genui-联调/);
+  assert.match(second.markdown['11'], /要点一/);
 
   // 单条评估：偏好 B，总分 A 7 / B 9
   await json('POST', `/api/batches/${batchId}/eval`, { ids: [second.id] });
@@ -201,6 +205,7 @@ try {
   assert.equal(jsonl.length, 3);
   assert.ok(jsonl.every((x) => x.link.includes(`/query/${x.chat_id}/`)));
   assert.ok(fs.existsSync(jsonl[1].envs[1].image));
+  assert.ok(jsonl[1].envs.every((e) => typeof e.markdown === 'string' && e.markdown.length), 'JSONL 导出含各环境 markdown');
   assert.deepEqual([jsonl.find((x) => x.turn === 2).manual.gsb, jsonl.find((x) => x.turn === 2).manual.pref, jsonl[0].manual.gsb], [0.5, 'B', null]);
 
   // 补充截图：接着上次往后取 → 拿到第 3 段；再从第 1 条的链接开始补 → 已截过的全部跳过，不重复

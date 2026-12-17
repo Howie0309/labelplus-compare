@@ -41,6 +41,7 @@ beforeEach(async () => {
       items: [1, 2].map((id) => ({
         id, chatId: 100 + id, turn: 1, pos: id, query: `测试问题 ${id}`,
         status: 'done', images: {},
+        markdown: id === 1 ? { 11: '**加粗**正文\n\n- 列表项', 22: 'B 环境的正文' } : {},
         manuals: { 我: { gsb: 0 }, 同事: { gsb: 1, note: '初始备注' } },
       })),
     };
@@ -112,4 +113,14 @@ test('没有其他人标注时可正常重绘，后续新增标注默认收起',
     renderViewer(false);
   });
   assert.equal(await isOpen(), false);
+});
+
+test('回答正文 markdown 展示并可复制', async () => {
+  const sec = page.locator('details').filter({ has: page.locator('summary', { hasText: '回答正文' }) });
+  assert.equal(await sec.count(), 1);
+  const body = await sec.textContent();
+  assert.ok(body.includes('加粗'));
+  assert.ok(body.includes('列表项'));
+  assert.ok(body.includes('B 环境的正文'));
+  assert.equal(await sec.locator('[data-copy-md="11"]').count(), 1);
 });

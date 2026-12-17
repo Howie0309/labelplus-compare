@@ -313,7 +313,7 @@ $('pwRotate').onclick = async () => {
 // 每人一条链接，名字和 canEdit 都绑在口令上（服务端判定，前端只负责展示和复制）
 // 复制链接：http 页面里没有 navigator.clipboard（只有 HTTPS / localhost 才有），
 // 用 textarea + execCommand 兜底；还不行就把链接以「已选中」的输入框显示在面板里，按 ⌘/Ctrl+C 即可
-async function copyText(t, anchor) {
+async function copyText(t, anchor, okMsg = '链接已复制，发给对应的人') {
   let ok = false;
   if (window.isSecureContext && navigator.clipboard?.writeText) {
     ok = await navigator.clipboard.writeText(t).then(() => true, () => false);
@@ -337,7 +337,7 @@ async function copyText(t, anchor) {
     ta.remove();
   }
   if (ok) {
-    toast('链接已复制，发给对应的人');
+    toast(okMsg);
     return;
   }
   // 兜底：在按钮下面显示一个已选中的输入框
@@ -1470,6 +1470,15 @@ function renderViewer(force) {
       <div class="gsb" role="group" aria-label="人工打分" ${S.canWrite ? '' : 'style="opacity:.5;pointer-events:none"'}>${GSB.map((g, i) => `<button type="button" data-gsb="${g}" class="${g < 0 ? 'A' : g > 0 ? 'B' : 'S'}" aria-pressed="${m.gsb === g}"
         title="${esc(g === 0 ? '两者相当' : `${g < 0 ? envs[0]?.name : envs[1]?.name} ${Math.abs(g) === 1 ? '明显更好' : '略好'}`)}（快捷键 ${i + 1}）"><b>${fmtG(g)}</b><small>${SUB[g]}</small></button>`).join('')}</div>`
     : `<div class="row rate" role="group" aria-label="人工评级">${Object.entries(RT).map(([k, t], i) => `<button type="button" data-rating="${k}" aria-pressed="${m.rating === k}">${t}（${i + 1}）</button>`).join('')}</div>`;
+  // 回答正文（markdown）：每个环境一段，可一键复制，喂给模型评估时也会带上
+  const marksHtml = Object.entries(it.markdown || {}).some(([, t]) => t)
+    ? `<details data-md style="margin-top:6px"><summary>回答正文（markdown，可复制）</summary>
+        ${envs.map((e, k) => {
+          const text = it.markdown?.[e.id];
+          if (!text) return '';
+          return `<div class="mdblock" style="margin:8px 0"><div class="row">${envTag(k, e.name)}<span class="spacer"></span><button type="button" class="sm" data-copy-md="${e.id}">复制 markdown</button></div><div class="md" style="margin-top:4px">${md(text)}</div></div>`;
+        }).join('')}</details>`
+    : '';
   $('vside').innerHTML = `
     <div class="row"><button type="button" id="vPrev">← 上一条</button><span class="hint">${pos}/${list.length}</span>
       <button type="button" id="vNext">下一条 →</button><span class="spacer"></span><button type="button" id="vClose">关闭</button></div>
@@ -1484,6 +1493,7 @@ function renderViewer(force) {
       <button type="button" id="vEval" class="pri owner-only" ${it.status === 'done' && envs.every(e => it.images[e.id]) ? '' : 'disabled'}>${multi() ? (ev?.text ? '重新对比评估（E）' : '对比评估（E）') : ev?.text ? '重新评估（E）' : '模型评估（E）'}</button>
       <button type="button" id="vShoot" class="owner-only" title="整段对话重截，会清空该对话各轮的评估与人工标注">重截这段对话</button>
       ${it.compareImage ? `<button type="button" id="vDown">下载拼图</button><button type="button" id="vCopy">复制拼图</button>` : ''}</div>
+    ${marksHtml}
 
     <h4 style="margin:16px 0 6px">人工${multi() ? '偏好' : '评级'} <span class="hint" style="font-weight:400">快捷键 ${multi() ? '1–5' : '1–3'}</span>${S.canWrite ? '' : ' <span class="warn">你不在可标注名单里，只能查看</span>'}</h4>
     ${manual}
@@ -1504,6 +1514,8 @@ function renderViewer(force) {
   }));
   $('vside').querySelectorAll('[data-single]').forEach((btn) => (btn.onclick = () =>
     act(() => api('POST', `/api/batches/${bid()}/eval`, { ids: [it.id], envId: Number(btn.dataset.single) }), '已提交单环境评估')));
+  $('vside').querySelectorAll('[data-copy-md]').forEach((btn) => (btn.onclick = () =>
+    copyText(it.markdown?.[Number(btn.dataset.copyMd)] || '', btn, '已复制 markdown')));
   $('vPrev').onclick = () => stepViewer(-1);
   $('vNext').onclick = () => stepViewer(1);
   $('vClose').onclick = closeViewer;
