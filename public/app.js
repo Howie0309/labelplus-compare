@@ -840,10 +840,13 @@ function filterDefs() {
 const visibleItems = () => {
   const pred = (filterDefs()[S.filter] || FILTERS.all)[1];
   const q = S.search.toLowerCase();
-  // 按在评估里的位置排序：后补的前面的对话也能排回原位
+  const targets = S.cur.source?.mode === 'targets';
+  // 注入批次按粘贴清单的原始行号排序，普通批次按评估里的位置排序
   return S.cur.items
     .filter((i) => pred(i) && (!q || i.query.toLowerCase().includes(q) || String(i.chatId).includes(q)))
-    .sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0) || a.turn - b.turn);
+    .sort((a, b) => targets
+      ? (a.sourceLines?.[0] ?? Number.MAX_SAFE_INTEGER) - (b.sourceLines?.[0] ?? Number.MAX_SAFE_INTEGER) || a.id - b.id
+      : (a.pos ?? 0) - (b.pos ?? 0) || a.turn - b.turn);
 };
 const selIds = () => [...S.sel].filter((id) => S.cur.items.some((i) => i.id === id));
 const bid = () => encodeURIComponent(S.cur.id);
