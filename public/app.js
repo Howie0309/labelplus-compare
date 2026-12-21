@@ -837,16 +837,31 @@ function filterDefs() {
   }
   return defs;
 }
+// 列表排序：注入批次按粘贴清单的原始行号排序，普通批次按评估里的位置排序
+const itemCmp = (a, b) => {
+  const targets = S.cur.source?.mode === 'targets';
+  return targets
+    ? (a.sourceLines?.[0] ?? Number.MAX_SAFE_INTEGER) - (b.sourceLines?.[0] ?? Number.MAX_SAFE_INTEGER) || a.id - b.id
+    : (a.pos ?? 0) - (b.pos ?? 0) || a.turn - b.turn;
+};
 const visibleItems = () => {
   const pred = (filterDefs()[S.filter] || FILTERS.all)[1];
   const q = S.search.toLowerCase();
-  const targets = S.cur.source?.mode === 'targets';
-  // 注入批次按粘贴清单的原始行号排序，普通批次按评估里的位置排序
   return S.cur.items
     .filter((i) => pred(i) && (!q || i.query.toLowerCase().includes(q) || String(i.chatId).includes(q)))
-    .sort((a, b) => targets
-      ? (a.sourceLines?.[0] ?? Number.MAX_SAFE_INTEGER) - (b.sourceLines?.[0] ?? Number.MAX_SAFE_INTEGER) || a.id - b.id
-      : (a.pos ?? 0) - (b.pos ?? 0) || a.turn - b.turn);
+    .sort(itemCmp);
+};
+// 查看器里的位置与上一条/下一条。当前这条改了打分后可能已不符合筛选（不在列表里），
+// 这时位置显示为「–」，上一条/下一条按整体顺序取相邻的、仍符合筛选的条目，不会卡在原地
+const viewerNav = (id) => {
+  const list = visibleItems();
+  const idx = list.findIndex((x) => x.id === id);
+  if (idx >= 0) return { pos: idx + 1, total: list.length, prev: list[idx - 1]?.id, next: list[idx + 1]?.id };
+  const order = new Map([...S.cur.items].sort(itemCmp).map((x, i) => [x.id, i]));
+  const at = order.get(id) ?? -1;
+  const after = list.find((x) => order.get(x.id) > at);
+  const before = [...list].reverse().find((x) => order.get(x.id) < at);
+  return { pos: null, total: list.length, prev: before?.id, next: after?.id };
 };
 const selIds = () => [...S.sel].filter((id) => S.cur.items.some((i) => i.id === id));
 const bid = () => encodeURIComponent(S.cur.id);
@@ -1330,10 +1345,9 @@ function closeViewer() {
 }
 
 function stepViewer(d) {
-  const list = visibleItems();
-  const next = list[list.findIndex((x) => x.id === S.viewer.id) + d];
-  if (!next) return toast(d > 0 ? '已经是最后一条' : '已经是第一条');
-  S.viewer.id = next.id;
+  const next = viewerNav(S.viewer.id)[d > 0 ? 'next' : 'prev'];
+  if (next == null) return toast(d > 0 ? '已经是最后一条' : '已经是第一条');
+  S.viewer.id = next;
   S.vsig = '';
   renderViewer(true);
   $('vimgWrap').scrollTop = 0;
@@ -1433,8 +1447,7 @@ function renderViewer(force) {
   if (!force && document.activeElement?.id === 'vNote') return; // 正在写备注时不刷新，避免打断输入
   // 同一条重绘时直接读取当前展开状态；切换/重新打开查看器则默认收起
   const othersOpen = !force && $('vside').querySelector('[data-others-marks]')?.open;
-  const list = visibleItems();
-  const pos = list.findIndex((x) => x.id === it.id) + 1;
+  const nav = viewerNav(it.id);
   const ev = it.eval;
   const envs = S.cur.envs;
   let evalHtml = '';
@@ -1480,7 +1493,7 @@ function renderViewer(force) {
         }).join('')}</details>`
     : '';
   $('vside').innerHTML = `
-    <div class="row"><button type="button" id="vPrev">← 上一条</button><span class="hint">${pos}/${list.length}</span>
+    <div class="row"><button type="button" id="vPrev">← 上一条</button><span class="hint" ${nav.pos == null ? 'title="这一条改了打分后已不符合当前筛选，所以不在列表里；上一条/下一条会跳到相邻的条目"' : ''}>${nav.pos ?? '–'}/${nav.total}${nav.pos == null ? ' <span class="warn">已不在筛选结果中</span>' : ''}</span>
       <button type="button" id="vNext">下一条 →</button><span class="spacer"></span><button type="button" id="vClose">关闭</button></div>
     <p class="hint" style="margin:12px 0 0">chat ${it.chatId} · 第 ${it.turn} 轮 · ${envs.map((e, k) => envTag(k, e.name)).join('')}</p>
     ${it.context?.length ? `<details open style="margin-top:6px"><summary>上文（前 ${it.context.length} 轮问题）</summary><ol class="ctx">${it.context.map((q) => `<li>${esc(q)}</li>`).join('')}</ol></details>` : ''}

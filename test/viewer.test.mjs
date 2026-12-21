@@ -124,3 +124,24 @@ test('回答正文 markdown 展示并可复制', async () => {
   assert.ok(body.includes('B 环境的正文'));
   assert.equal(await sec.locator('[data-copy-md="11"]').count(), 1);
 });
+
+test('筛选后改打分导致这条不符合筛选：位置不显示 0，上一条/下一条仍能走到相邻条目', async () => {
+  // 3 条都标「A 更好」，筛选 g:-1 后都在列表里；把第 2 条改成 0 它就掉出筛选
+  await page.evaluate(() => {
+    for (const it of S.cur.items) it.manual = { gsb: -1, pref: null, rating: null, note: '' };
+    S.cur.items.push({ ...S.cur.items[1], id: 3, pos: 3, query: '测试问题 3' });
+    S.filter = 'g:-1';
+    openViewer(2);
+  });
+  const posText = () => page.locator('#vPrev ~ span.hint').first().textContent();
+  assert.match(await posText(), /^2\/3/);
+  await page.evaluate(() => setManual('gsb', 0));
+  // 轮询会带着服务端返回值重绘；这里直接按改后的汇总重绘一次，模拟真实流程
+  await page.evaluate(() => { curItem().manual = { gsb: 0 }; renderViewer(false); });
+  assert.match(await posText(), /^–\/2/); // 不再是 0/2
+  assert.ok((await posText()).includes('已不在筛选结果中'));
+  await page.locator('#vNext').click();
+  assert.equal(await page.evaluate(() => S.viewer.id), 3); // 走到相邻的第 3 条，而不是跳回第 1 条
+  await page.locator('#vPrev').click();
+  assert.equal(await page.evaluate(() => S.viewer.id), 1); // 在列表里时按列表顺序走，第 2 条已不符合筛选会被跳过
+});
